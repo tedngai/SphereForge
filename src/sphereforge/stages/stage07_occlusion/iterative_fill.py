@@ -76,6 +76,9 @@ def fill_holes_iterative(
         Updated gaussians dict with holes filled.
     """
     gaussians = _copy_gaussians(gaussians)
+    # Everything present on entry was trained against real photographs in
+    # Stage 6. Diffusion distillation may only adjust what Stage 7 adds.
+    n_input = int(gaussians["positions"].shape[0])
 
     for round_idx in range(config.refine_rounds):
         logger.info("=== Iterative fill round %d / %d ===", round_idx + 1, config.refine_rounds)
@@ -276,6 +279,7 @@ def fill_holes_iterative(
                 novel_cameras=novel_cameras,
                 per_cam_masks=per_cam_masks,
                 round_idx=round_idx,
+                trainable_from=n_input,
             )
 
         # Re-evaluate hole coverage after this round
@@ -638,12 +642,28 @@ def _apply_gsdiff_fill(
     novel_cameras: list[dict],
     per_cam_masks: list[np.ndarray],
     round_idx: int,
+    trainable_from: int = 0,
 ) -> None:
     """Apply GS-Diff inpainting and distillation (in-place on gaussians).
 
     Uses the configured inpainting backend (default: Stable Diffusion).
     Falls back gracefully if the inpainting model is not available.
+
+    Args:
+        gaussians: Gaussians dict, updated in place.
+        config: Stage 7 configuration.
+        novel_cameras: Novel camera dicts.
+        per_cam_masks: Hole mask per novel camera.
+        round_idx: Zero-based fill round.
+        trainable_from: Index of the first Gaussian distillation may update;
+            earlier (Stage 6 trained) Gaussians stay fixed.
     """
+    if trainable_from >= int(gaussians["positions"].shape[0]):
+        logger.info(
+            "GS-Diff round %d: no Stage 7 Gaussians to distill into; skipping",
+            round_idx + 1,
+        )
+        return
 
     from sphereforge.stages.stage07_occlusion.inpainting import create_inpainter
     from sphereforge.stages.stage07_occlusion.lpips_filter import filter_hallucinations
@@ -763,6 +783,7 @@ def _apply_gsdiff_fill(
             gaussians=gaussians,
             view_data=view_data,
             iterations=config.gsdiff_distill_iters,
+            trainable_from=trainable_from,
         )
 
         _GS_PLAT_CACHE.clear()

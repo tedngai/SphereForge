@@ -51,7 +51,8 @@ class SDInpainter:
 
     Args:
         model_id: HuggingFace model ID for inpainting. Defaults to
-            "runwayml/stable-diffusion-inpainting" (SD 1.5 inpainting).
+            "stable-diffusion-v1-5/stable-diffusion-inpainting" (SD 1.5 inpainting;
+            the original runwayml repo was removed from the Hub in 2024).
         device: Compute device. "auto" selects CUDA if available.
         cache_dir: Directory for caching model weights.
         prompt: Default text prompt for inpainting. Defaults to
@@ -63,7 +64,7 @@ class SDInpainter:
 
     def __init__(
         self,
-        model_id: str = "runwayml/stable-diffusion-inpainting",
+        model_id: str = "stable-diffusion-v1-5/stable-diffusion-inpainting",
         device: str = "auto",
         cache_dir: Path | None = None,
         prompt: str = "clean indoor scene, high quality, detailed",

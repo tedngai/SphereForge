@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sphereforge.common.gaussian_parameters import opacities_to_activated, scales_to_activated
 from sphereforge.common.io import read_ply
 
 logger = logging.getLogger("sphereforge.stage08.sog_export")
@@ -144,8 +145,9 @@ def export_sog(
     gaussians = read_ply(ply_path)
     positions = gaussians["positions"]
     colors = gaussians["colors"]
-    opacities = gaussians["opacities"]
-    scales = gaussians["scales"]
+    # final.ply uses the 3DGS logit/log encoding; work in activated values.
+    opacities = opacities_to_activated(gaussians["opacities"])  # (N,)
+    scales = scales_to_activated(gaussians["scales"])  # (N, 3)
     rotations = gaussians["rotations"]
     sh_coeffs = gaussians.get("sh_coeffs", None)
 

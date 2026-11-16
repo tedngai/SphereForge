@@ -1197,3 +1197,54 @@ Two Stage 3 bugs fixed (details in `PROGRESS.md`):
 - DA-V2 weights live in the repo-local HF cache: set `HF_HOME=<repo>\.hf-cache`
   and `HF_HUB_OFFLINE=1` (the user-level HF cache is not writable here).
 - gsplat runs need `scripts\sphereforge_env.bat` (CUDA toolkit + MSVC on PATH).
+
+## 2026-11-15 (night) — Stage 7/8 fixed; full Stages 1-8 baseline
+
+Fresh run from `data/raw/synthetic_room.mp4` into `data/e2e_main`
+(`configs/e2e_smoke.yaml` settings, data_dir override). Stages 1-6 reproduce the
+baseline above. Stages 7-8 were damaging the trained scene; fixed:
+
+1. **Stage 7 deleted trained Gaussians.** The input cap kept the 60k most
+   opaque of 173k (`max_gaussians: 60000` in the smoke config) and cost 4 dB
+   before any hole was filled. Stage 7 now never deletes; `max_gaussians` is a
+   ceiling on growth (smoke configs raised to 460000, above Stage 6's 400000).
+2. **ShareGS additions repainted the captured views** (-9 dB once the cap was
+   removed). New `training_view_guard.py` renders the Stage 6 Gaussians from
+   all training cameras and drops any Stage 7 Gaussian that would be visible
+   (in front of or on the observed surface, or in an empty pixel). Config:
+   `stage07.training_view_guard` (default on), `training_view_guard_tolerance`.
+3. **GS-Diff distillation** optimised every Gaussian against one hallucinated
+   view and read activated opacity/scale as logits (`sigmoid(0.3)`,
+   `exp(0.01)`). It now trains only Stage 7 additions and converts correctly.
+   Not exercised end to end: SD inpainting weights are not cached.
+4. **final.ply was not standard 3DGS.** Stages pass activated opacity/scale
+   between themselves; Stage 8 wrote them as-is, so viewers (including the
+   bundled `viewer.html`) applied `sigmoid`/`exp` again and every splat was
+   drawn >= 1 scene unit wide. Stage 8 now writes logit opacity / log scale;
+   SPZ/SOG export read either encoding. Old exports must be regenerated.
+5. SD inpainting default moved from `runwayml/stable-diffusion-inpainting`
+   (removed from the Hub) to `stable-diffusion-v1-5/stable-diffusion-inpainting`.
+
+### Current baseline (synthetic room, `data/e2e_main`)
+
+| Output | Gaussians | Train-view PSNR mean / min | Inside room |
+|---|---|---|---|
+| Stage 6 `optimized.ply` | 172,837 | 30.84 / 26.73 dB | 75.1% |
+| Stage 7 before fix | 60,000 | 26.76 / 23.25 dB | 66.7% |
+| Stage 7 without guard | 259,396 | 21.65 / 17.67 dB | 70.4% |
+| Stage 7 `refined.ply` | 179,504 | 30.74 / 26.73 dB | 72.5% |
+| Stage 8 `final.ply` | 165,430 | 30.73 / 26.73 dB | 72.1% |
+
+### Next candidates (Stage 7)
+
+- The guard dropped 79,892 of 86,559 ShareGS additions: Stage 7's novel
+  cameras orbit at 0.5-1.5x the median wall distance, i.e. largely outside the
+  room, so most "holes" they see are surfaces the photographs already cover.
+  Novel cameras should be placed inside the captured volume, near the
+  training cameras.
+- Stage 7 hole filling has not been run with a diffusion backend; it needs the
+  SD 1.5 inpainting weights downloaded once (about 2 GB at fp16).
+- `_load_colmap_model` in Stage 7 reads text models only; with the binary
+  model the ShareGS patch-reuse helpers get an empty model.
+- `log_task_completion` appends to `PROGRESS.md` on every pipeline run and
+  every test run; revert those entries before committing.

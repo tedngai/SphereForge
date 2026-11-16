@@ -93,6 +93,7 @@ def export_spz(ply_path: Path, output_path: Path | None = None) -> Path:
     Returns:
         Path to the written .spz file.
     """
+    from sphereforge.common.gaussian_parameters import opacities_to_activated, scales_to_activated
     from sphereforge.common.io import read_ply
 
     ply_path = Path(ply_path)
@@ -107,8 +108,9 @@ def export_spz(ply_path: Path, output_path: Path | None = None) -> Path:
     data = read_ply(ply_path)
     positions = data["positions"]  # (N, 3)
     colors = data["colors"]        # (N, 3) or (N, K)
-    opacities = data["opacities"]  # (N,)
-    scales = data["scales"]        # (N, 3)
+    # final.ply uses the 3DGS logit/log encoding; work in activated values.
+    opacities = opacities_to_activated(data["opacities"])  # (N,)
+    scales = scales_to_activated(data["scales"])  # (N, 3)
     rotations = data["rotations"]  # (N, 4)
     sh_coeffs = data.get("sh_coeffs", None)
 

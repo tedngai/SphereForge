@@ -92,3 +92,28 @@ def inflate_scales(scales: np.ndarray, factor: float) -> np.ndarray:
     if np.any(scales <= 0.0):
         return scales + np.log(factor)
     return scales * factor
+
+
+def to_standard_3dgs_encoding(
+    opacities: np.ndarray, scales: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Encode opacities and scales the way standard 3DGS PLY files store them.
+
+    The reference 3DGS format (read by SuperSplat, gaussian-splats-3d, Spark,
+    nerfstudio, ...) stores ``opacity`` as a logit and ``scale_*`` as natural
+    logs; viewers apply ``sigmoid`` and ``exp`` on load. SphereForge stages
+    pass activated values between themselves, so a file written that way is
+    misread by every viewer: an activated scale of 0.01 is shown as
+    ``exp(0.01) = 1.01`` scene units.
+
+    Args:
+        opacities: (N,) opacities in activated or logit form.
+        scales: (N, 3) scales in activated or log form.
+
+    Returns:
+        Tuple ``(opacity_logits, log_scales)`` as float32 arrays.
+    """
+    activated_opacity = np.clip(opacities_to_activated(opacities), 1e-6, 1.0 - 1e-6)
+    logits = np.log(activated_opacity / (1.0 - activated_opacity)).astype(np.float32)
+    log_scales = np.log(np.maximum(scales_to_activated(scales), 1e-12)).astype(np.float32)
+    return logits, log_scales

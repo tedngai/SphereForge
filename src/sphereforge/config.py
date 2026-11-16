@@ -326,6 +326,18 @@ class Stage07Config(BaseModel):
         default=False,
         description="Raise instead of skipping when the configured GS-Diff backend is unavailable",
     )
+    training_view_guard: bool = Field(
+        default=True,
+        description=(
+            "Drop Stage 7 Gaussians that any training camera would see, so hole "
+            "filling cannot repaint surfaces the photographs observed"
+        ),
+    )
+    training_view_guard_tolerance: float = Field(
+        default=0.05,
+        ge=0.0,
+        description="Relative margin behind the observed surface that still counts as hidden",
+    )
     gsdiff_distill_iters: int = Field(
         default=100,
         description="Number of distillation iterations per novel camera",

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from sphereforge.common.gaussian_parameters import to_standard_3dgs_encoding
 from sphereforge.common.io import read_ply, write_ply
 
 if TYPE_CHECKING:
@@ -165,13 +166,18 @@ def run_stage08(
         rotations = (rotations / np.maximum(norms, 1e-12)).astype(np.float32)
 
     # ---- Write final PLY (always) ----
+    # Viewers expect the reference 3DGS encoding (logit opacity, log scale).
+    # Writing SphereForge's internal activated values made every viewer
+    # inflate each splat to exp(scale) >= 1 scene unit.
+    opacity_logits, log_scales = to_standard_3dgs_encoding(opacities, scales)
+    stats["ply_encoding"] = "3dgs_logit_log"
     final_ply = output_dir / "final.ply"
     write_ply(
         final_ply,
         positions=positions,
         colors=colors,
-        opacities=opacities,
-        scales=scales,
+        opacities=opacity_logits,
+        scales=log_scales,
         rotations=rotations,
         # read_ply's sh_coeffs is DC + f_rest; write_ply takes only f_rest.
         sh_coeffs=sh_coeffs[:, 3:] if sh_coeffs is not None and sh_coeffs.shape[-1] > 3 else None,

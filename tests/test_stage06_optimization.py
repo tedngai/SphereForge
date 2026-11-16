@@ -1114,6 +1114,9 @@ class TestShScheduleGuard:
             )
 
         monkeypatch.setattr(training_loop, "render_gaussians", fake_render, raising=False)
+        # Force the "no rasterizer" branch so the test does not depend on
+        # whether gsplat's CUDA extension is built in this environment.
+        monkeypatch.setattr(training_loop, "_HAS_GSPLAT", False)
 
         initial_gaussians = {
             "positions": torch.zeros(2, 3, dtype=torch.float32),

@@ -13302,3 +13302,64 @@ PSNR is measured on training views (no held-out views yet).
 - Stage 6 position learning rate has no scene-extent scaling or decay.
 - No held-out-view evaluation; the ground-truth checks used here live in
   throwaway scripts, not the repo.
+
+
+## 2026-11-15T21:10:00-05:00 — Stage 7/8: stop damaging the trained scene; standard final.ply
+
+Full Stages 1-8 run from video (`data/e2e_main`) showed Stage 7/8 lowering
+train-view PSNR from 30.84 dB (Stage 6) to 26.76 dB, and the exported PLY
+encoded wrongly for viewers.
+
+### Fixes
+
+1. **Stage 7 input cap removed.** `run_stage07` kept only the 60k most opaque
+   Gaussians when the input exceeded `max_gaussians`. It now keeps everything
+   and warns that no growth budget remains. Smoke configs raise
+   `stage07.max_gaussians` from 60000 to 460000.
+2. **Training-view guard** (`stage07_occlusion/training_view_guard.py`, new).
+   Renders the Stage 6 Gaussians (expected depth + alpha, gsplat) from every
+   training camera in the sparse model (text or binary), and drops each Stage 7
+   addition whose 3-sigma extent is not behind the observed surface in some
+   view, or that lands in an empty pixel. Hidden additions are kept. Skipped
+   with a warning when gsplat or the sparse model is unavailable. New config:
+   `training_view_guard` (True), `training_view_guard_tolerance` (0.05).
+3. **GS-Diff distillation** (`distillation.py`, `iterative_fill.py`): new
+   `trainable_from` freezes the Stage 6 Gaussians (their gradients are zeroed,
+   so Adam leaves them exactly unchanged); skipped when Stage 7 added nothing.
+   Initial raw parameters are now `logit(activated opacity)` and
+   `log(activated scale)` instead of treating activated values as raw.
+4. **Stage 8 writes standard 3DGS encoding** (logit opacity, log scale) via the
+   new `gaussian_parameters.to_standard_3dgs_encoding`. SPZ and SOG export
+   convert with `opacities_to_activated` / `scales_to_activated`, so they read
+   either encoding.
+5. SD inpainting default model id: `stable-diffusion-v1-5/stable-diffusion-inpainting`.
+6. `tests/test_stage06_optimization.py`: `TestShScheduleGuard` forces
+   `_HAS_GSPLAT = False`; it failed whenever the gsplat CUDA build is present.
+
+### Results (synthetic room)
+
+| Output | Gaussians | Train-view PSNR mean / min | Inside room |
+|---|---|---|---|
+| Stage 6 | 172,837 | 30.84 / 26.73 dB | 75.1% |
+| Stage 7 before | 60,000 | 26.76 / 23.25 dB | 66.7% |
+| Stage 7 after | 179,504 | 30.74 / 26.73 dB | 72.5% |
+| Stage 8 after | 165,430 | 30.73 / 26.73 dB | 72.1% |
+
+Stage 7 hole coverage on its novel cameras: 0.41 -> 0.18 before the guard; the
+guard then kept 6,667 of 86,559 additions.
+
+### Tests
+
+`tests/test_stage07.py`: input above the cap is passed through; distillation
+freezes the trained prefix and round-trips activated values; visibility
+classification (in front / on surface / behind / off-frame / behind camera /
+empty pixel / large Gaussian poking through); guard no-ops.
+`tests/test_stage08_export.py`: final.ply stores logit/log; SPZ encodes the
+activated opacity once. Full suite: 412 passed.
+
+### Not verified
+
+- GS-Diff with a real diffusion model (SD 1.5 inpainting weights not cached;
+  runs used `HF_HUB_OFFLINE=1`).
+- Viewer rendering of the new final.ply (encoding checked numerically only).
+- Peak GPU memory for Stage 7 at the 400k Stage 6 cap.

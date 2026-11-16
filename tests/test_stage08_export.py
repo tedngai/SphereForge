@@ -484,3 +484,59 @@ class TestExportedQuaternionsAreUnitNorm:
         exported = read_ply(out_dir / "final.ply")
         norms = np.linalg.norm(exported["rotations"], axis=1)
         assert np.allclose(norms, 1.0, atol=1e-4)
+
+
+class TestFinalPlyEncoding:
+    """final.ply uses the reference 3DGS encoding that viewers expect."""
+
+    def test_opacity_is_logit_and_scale_is_log(self, tmp_path) -> None:
+        """Activated inputs are written as logit opacity and log scale."""
+        import numpy as np
+
+        from sphereforge.common.io import read_ply, write_ply
+        from sphereforge.config import Stage08Config
+        from sphereforge.stages.stage08_export.pipeline import run_stage08
+
+        n = 16
+        rng = np.random.default_rng(1)
+        source = tmp_path / "in.ply"
+        write_ply(
+            source,
+            positions=rng.normal(size=(n, 3)).astype(np.float32),
+            colors=np.full((n, 3), 0.5, dtype=np.float32),
+            opacities=np.full(n, 0.9, dtype=np.float32),
+            scales=np.full((n, 3), 0.05, dtype=np.float32),
+            rotations=np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)).astype(np.float32),
+        )
+        out_dir = tmp_path / "out"
+        config = Stage08Config(compact_box_culling=False, export_format=["ply"])
+        run_stage08(config, source, out_dir)
+
+        exported = read_ply(out_dir / "final.ply")
+        assert exported["positions"].shape[0] == n
+        assert np.allclose(exported["opacities"], np.log(0.9 / 0.1), atol=1e-4)
+        assert np.allclose(exported["scales"], np.log(0.05), atol=1e-4)
+
+    def test_spz_reads_standard_encoding(self, tmp_path) -> None:
+        """SPZ export logit-encodes the activated opacity, not the logit twice."""
+        import numpy as np
+
+        from sphereforge.common.io import write_ply
+        from sphereforge.stages.stage08_export.spz_export import export_spz
+
+        n = 4
+        logit = float(np.log(0.9 / 0.1))
+        source = tmp_path / "final.ply"
+        write_ply(
+            source,
+            positions=np.zeros((n, 3), dtype=np.float32),
+            colors=np.zeros((n, 3), dtype=np.float32),
+            opacities=np.full(n, logit, dtype=np.float32),
+            scales=np.full((n, 3), np.log(0.05), dtype=np.float32),
+            rotations=np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)).astype(np.float32),
+        )
+        out = export_spz(source, tmp_path / "final.spz")
+        raw = out.read_bytes()
+        # The logit-encoded opacity block is the last field of the payload.
+        stored = np.frombuffer(raw[-4 * n :], dtype=np.float32)
+        np.testing.assert_allclose(stored, logit, rtol=1e-5)

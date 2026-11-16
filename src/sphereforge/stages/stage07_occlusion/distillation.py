@@ -27,6 +27,7 @@ def run_gsplat_distillation(
     l1_weight: float = 0.8,
     ssim_weight: float = 0.2,
     iterations: int = 50,
+    trainable_from: int = 0,
 ) -> dict:
     """Optimise Gaussians against an inpainted target view using gsplat gradients.
 
@@ -53,6 +54,10 @@ def run_gsplat_distillation(
         l1_weight: L1 loss weight. Default 0.8.
         ssim_weight: SSIM loss weight. Default 0.2.
         iterations: Number of optimisation steps for this view. Default 50.
+        trainable_from: Index of the first Gaussian that may be updated.
+            Gaussians before it (the ones Stage 6 trained against real
+            photographs) are held fixed, so a single hallucinated view cannot
+            repaint the captured scene. Default 0 (all trainable).
 
     Returns:
         Updated ``gaussians`` dict (same object, mutated in-place) with new
@@ -63,6 +68,14 @@ def run_gsplat_distillation(
     from sphereforge.common.gaussian_parameters import opacities_to_activated, scales_to_activated
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    n_gaussians = int(np.asarray(gaussians["positions"]).shape[0])
+    trainable_from = max(int(trainable_from), 0)
+    if trainable_from >= n_gaussians:
+        logger.debug(
+            "Distillation skipped: no Stage 7 Gaussians to train (%d frozen)", n_gaussians
+        )
+        return gaussians
 
     # --- Lazy initialisation of torch tensors ---
     if "_torch" in gaussians:
@@ -75,8 +88,22 @@ def run_gsplat_distillation(
         optimizer = t["optimizer"]
     else:
         positions = torch.from_numpy(gaussians["positions"].copy()).to(device).requires_grad_(True)
-        opacities_raw = torch.from_numpy(gaussians["opacities"].copy()).to(device).requires_grad_(True)
-        scales_raw = torch.from_numpy(gaussians["scales"].copy()).to(device).requires_grad_(True)
+        # The dict may hold activated or raw values; optimise in raw space.
+        opa = np.clip(opacities_to_activated(gaussians["opacities"]), 1e-6, 1.0 - 1e-6)
+        opacities_raw = (
+            torch.from_numpy(np.log(opa / (1.0 - opa)).astype(np.float32))
+            .to(device)
+            .requires_grad_(True)
+        )
+        scales_raw = (
+            torch.from_numpy(
+                np.log(np.maximum(scales_to_activated(gaussians["scales"]), 1e-12)).astype(
+                    np.float32
+                )
+            )
+            .to(device)
+            .requires_grad_(True)
+        )
         rotations = torch.from_numpy(gaussians["rotations"].copy()).to(device).requires_grad_(True)
 
         colors_np = gaussians["colors"]
@@ -179,6 +206,12 @@ def run_gsplat_distillation(
         loss = l1_weight * l1_loss + ssim_weight * ssim_loss
 
         loss.backward()
+        if trainable_from > 0:
+            # Zero the gradient of every frozen Gaussian. Adam's moments for
+            # them then stay at zero, so its update for them is exactly zero.
+            for tensor in (positions, opacities_raw, scales_raw, rotations, colors):
+                if tensor.grad is not None:
+                    tensor.grad[:trainable_from] = 0
         optimizer.step()
 
         if step == 0 or step == iterations - 1:

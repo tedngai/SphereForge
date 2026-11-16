@@ -60,23 +60,18 @@ def run_stage07(
     n_original = gaussians["positions"].shape[0]
     logger.info("Loaded %d Gaussians", n_original)
 
-    # Stage 6 can hand over far more Gaussians than Stage 7 can afford: the
-    # diffusion pass and the differentiable rasterizer both hold full-resolution
-    # tensors, and a 386k-Gaussian input exhausted an 8 GB card. ``max_gaussians``
-    # only limited *growth* inside ShareGS, so cap the input here too, keeping
-    # the most opaque Gaussians (the ones that actually contribute to the image).
-    if config.max_gaussians > 0 and n_original > config.max_gaussians:
-        opacities = np.asarray(gaussians["opacities"], dtype=np.float32)
-        keep = np.argsort(-opacities)[: config.max_gaussians]
-        keep.sort()
-        gaussians = {
-            key: (value[keep] if value is not None else None)
-            for key, value in gaussians.items()
-        }
-        logger.info(
-            "Capped Stage 7 input to %d Gaussians (from %d, keeping the most opaque)",
-            config.max_gaussians,
+    # Stage 7 only ever *adds* Gaussians. It must never delete trained ones to
+    # meet ``max_gaussians``: an earlier input cap kept the 60k most opaque of
+    # 173k trained Gaussians and cost 4 dB of train-view PSNR before any hole
+    # was filled. ``max_gaussians`` is a ceiling on growth; when the input is
+    # already at or above it, Stage 7 passes the scene through unchanged.
+    if config.max_gaussians > 0 and n_original >= config.max_gaussians:
+        logger.warning(
+            "Stage 6 handed over %d Gaussians, at or above stage07.max_gaussians=%d; "
+            "keeping all of them but no hole filling is possible. Raise "
+            "stage07.max_gaussians to give Stage 7 a growth budget.",
             n_original,
+            config.max_gaussians,
         )
 
     # ---- 2. Compute scene bounds ----
@@ -114,6 +109,19 @@ def run_stage07(
             config=config,
             novel_cameras=novel_cameras,
             colmap_model=colmap_model,
+        )
+
+    # ---- 5b. Keep additions out of the captured views ----
+    if config.training_view_guard:
+        from sphereforge.stages.stage07_occlusion.training_view_guard import (
+            drop_additions_visible_in_training_views,
+        )
+
+        gaussians, _n_dropped = drop_additions_visible_in_training_views(
+            gaussians,
+            n_protected=n_original,
+            colmap_dir=colmap_dir,
+            depth_tolerance=config.training_view_guard_tolerance,
         )
 
     # ---- 6. Write refined PLY ----

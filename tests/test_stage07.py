@@ -1072,3 +1072,153 @@ class TestGsDiffCameraCap:
 
         with pytest.raises(pydantic.ValidationError):
             Stage07Config(gsdiff_max_cameras=-1)
+
+
+# ===================================================================
+# Stage 7 must not damage the trained scene
+# ===================================================================
+
+
+def _trained_scene(n: int = 20) -> dict:
+    rng = np.random.default_rng(0)
+    return {
+        "positions": rng.normal(size=(n, 3)).astype(np.float32),
+        "colors": rng.normal(size=(n, 3)).astype(np.float32),
+        "opacities": rng.uniform(0.05, 0.95, size=n).astype(np.float32),
+        "scales": rng.uniform(0.01, 0.1, size=(n, 3)).astype(np.float32),
+        "rotations": np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)).astype(np.float32),
+    }
+
+
+class TestStage7KeepsTrainedGaussians:
+    """An input above ``max_gaussians`` is passed through, never truncated."""
+
+    def test_no_gaussians_dropped_when_over_cap(self, tmp_path, monkeypatch) -> None:
+        """30 trained Gaussians with max_gaussians=10 all reach refined.ply."""
+        from sphereforge.common.io import read_ply, write_ply
+        from sphereforge.config import Stage07Config
+        from sphereforge.stages.stage07_occlusion import pipeline
+
+        scene = _trained_scene(30)
+        source = tmp_path / "optimized.ply"
+        write_ply(source, **scene)
+
+        seen: dict = {}
+
+        def fake_fill(gaussians, config, novel_cameras, colmap_model):
+            seen["n"] = gaussians["positions"].shape[0]
+            return gaussians
+
+        monkeypatch.setattr(pipeline, "fill_holes_iterative", fake_fill)
+        monkeypatch.setattr(pipeline, "log_task_completion", lambda **_: None)
+
+        config = Stage07Config(max_gaussians=10, training_view_guard=False)
+        out = pipeline.run_stage07(
+            config, source, tmp_path / "colmap", tmp_path / "depth", tmp_path / "refined"
+        )
+
+        assert seen["n"] == 30
+        refined = read_ply(out)
+        assert refined["positions"].shape[0] == 30
+        np.testing.assert_allclose(refined["positions"], scene["positions"])
+
+
+class TestDistillationFreezesTrainedGaussians:
+    """GS-Diff distillation only updates Gaussians Stage 7 added."""
+
+    @staticmethod
+    def _fake_render(**kwargs):
+        means, quats = kwargs["means"], kwargs["quats"]
+        scales, opacities, colors = kwargs["scales"], kwargs["opacities"], kwargs["colors"]
+        h, w = kwargs["image_height"], kwargs["image_width"]
+        value = (colors[:, 0, :] * opacities[:, None]).mean(0) + 0.1 * (
+            means.mean() + scales.mean() + quats.mean()
+        )
+        image = value[:, None, None].expand(3, h, w)
+        return image, torch.zeros(h, w), torch.ones(h, w)
+
+    def test_frozen_prefix_unchanged_and_tail_updated(self, monkeypatch) -> None:
+        """The first 15 of 20 Gaussians keep their values; the last 5 move."""
+        from sphereforge.stages.stage06_optimization import training_loop
+        from sphereforge.stages.stage07_occlusion.distillation import run_gsplat_distillation
+
+        monkeypatch.setattr(training_loop, "render_gaussians", self._fake_render)
+        scene = _trained_scene(20)
+        before = {k: v.copy() for k, v in scene.items()}
+        view = {
+            "viewmat": np.eye(4),
+            "fov": 90.0,
+            "height": 8,
+            "width": 8,
+            "target": np.full((8, 8, 3), 255, dtype=np.uint8),
+            "valid_mask": np.ones((8, 8), dtype=bool),
+        }
+        out = run_gsplat_distillation(scene, view, iterations=5, trainable_from=15)
+
+        for key in ("positions", "colors", "opacities", "scales", "rotations"):
+            np.testing.assert_allclose(out[key][:15], before[key][:15], rtol=1e-5, atol=1e-6)
+        assert not np.allclose(out["colors"][15:], before["colors"][15:])
+        # Activated values round-trip: an opacity of 0.3 must not become sigmoid(0.3).
+        assert np.all((out["opacities"] >= 0.0) & (out["opacities"] <= 1.0))
+
+    def test_nothing_to_train_returns_input(self) -> None:
+        """With every Gaussian frozen the call is a no-op."""
+        from sphereforge.stages.stage07_occlusion.distillation import run_gsplat_distillation
+
+        scene = _trained_scene(5)
+        before = scene["positions"].copy()
+        out = run_gsplat_distillation(scene, {"valid_mask": None}, iterations=5, trainable_from=5)
+        np.testing.assert_array_equal(out["positions"], before)
+
+
+class TestTrainingViewGuard:
+    """Stage 7 additions visible from a training camera are dropped."""
+
+    @staticmethod
+    def _view_and_surface():
+        K = np.array([[10.0, 0.0, 10.0], [0.0, 10.0, 10.0], [0.0, 0.0, 1.0]])
+        view = {"viewmat": np.eye(4), "K": K, "width": 20, "height": 20}
+        depth = np.full((20, 20), 5.0, dtype=np.float32)
+        alpha = np.ones((20, 20), dtype=np.float32)
+        alpha[:, 15:] = 0.0  # this strip saw nothing
+        return view, (depth, alpha)
+
+    def test_visibility_classification(self) -> None:
+        """In front, on the wall or in empty pixels is visible; behind or off-frame is not."""
+        from sphereforge.stages.stage07_occlusion.training_view_guard import visible_in_views
+
+        view, surface = self._view_and_surface()
+        positions = np.array(
+            [
+                [0.0, 0.0, 2.0],  # in front of the wall
+                [0.0, 0.0, 5.0],  # on the wall
+                [0.0, 0.0, 8.0],  # behind the wall
+                [50.0, 0.0, 5.0],  # outside the frame
+                [0.0, 0.0, -3.0],  # behind the camera
+                [3.0, 0.0, 6.0],  # projects into the empty strip (u = 15)
+            ]
+        )
+        radii = np.full(len(positions), 0.1)
+        visible = visible_in_views(positions, radii, [view], [surface])
+        assert visible.tolist() == [True, True, False, False, False, True]
+
+    def test_large_gaussian_poking_through_is_visible(self) -> None:
+        """A centre behind the wall still counts if its extent reaches the wall."""
+        from sphereforge.stages.stage07_occlusion.training_view_guard import visible_in_views
+
+        view, surface = self._view_and_surface()
+        positions = np.array([[0.0, 0.0, 6.0]])
+        assert visible_in_views(positions, np.array([2.0]), [view], [surface]).tolist() == [True]
+        assert visible_in_views(positions, np.array([0.1]), [view], [surface]).tolist() == [False]
+
+    def test_no_additions_or_no_cameras_is_a_no_op(self, tmp_path) -> None:
+        """Nothing to check, or no sparse model, leaves the scene unchanged."""
+        from sphereforge.stages.stage07_occlusion.training_view_guard import (
+            drop_additions_visible_in_training_views,
+        )
+
+        scene = _trained_scene(6)
+        out, dropped = drop_additions_visible_in_training_views(scene, 6, tmp_path)
+        assert dropped == 0 and out is scene
+        out, dropped = drop_additions_visible_in_training_views(scene, 4, tmp_path / "missing")
+        assert dropped == 0 and out["positions"].shape[0] == 6

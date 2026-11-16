@@ -93,7 +93,9 @@ stage07:
   sharegs_patch_reuse: true
   sharegs_optimize_iters: 200
   sharegs_patch_reuse_max_new: 2000
-  max_gaussians: 60000
+  # Ceiling on the total after hole filling. Stage 7 never deletes trained
+  # Gaussians, so keep this above stage06.max_gaussians to leave a growth budget.
+  max_gaussians: 460000
   refine_rounds: 1
   gsdiff_distill_iters: 30
   # SD 1.5 inpainting is public and small; FLUX.2 Klein needs HF auth.
