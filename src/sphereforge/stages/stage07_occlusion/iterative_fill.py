@@ -210,6 +210,7 @@ def fill_holes_iterative(
                         intrinsics,
                         max_new_gaussians=homogenize_budget,
                         forward_sign=cam.get("forward_sign"),
+                        surface_depth=per_cam_depths[cam_idx],
                     )
                     camera_added += int(gaussians["positions"].shape[0]) - n_before
 
@@ -233,6 +234,7 @@ def fill_holes_iterative(
                         cam,
                         novel_cameras,
                         cam_idx,
+                        depth_maps=per_cam_depths,
                     )
                     if not source_views:
                         logger.debug(
@@ -254,6 +256,7 @@ def fill_holes_iterative(
                         source_views,
                         colmap_model,
                         max_new_gaussians=patch_budget,
+                        surface_depth=per_cam_depths[cam_idx],
                     )
 
         # Step 2b: Blend newly added Gaussians with the scene
@@ -588,6 +591,7 @@ def _select_source_views_for_holes(
     target_cam: dict,
     all_cameras: list[dict],
     target_idx: int,
+    depth_maps: list[np.ndarray] | None = None,
 ) -> list[dict]:
     """Select source views that are likely to see the hole region.
 
@@ -601,6 +605,8 @@ def _select_source_views_for_holes(
         target_cam: Target camera dict.
         all_cameras: Full list of novel cameras.
         target_idx: Index of the target camera in ``all_cameras``.
+        depth_maps: Optional rendered depth per camera in ``all_cameras``;
+            each selected view then carries its map as ``surface_depth``.
 
     Returns:
         List of source view dicts that can see at least part of the
@@ -646,6 +652,8 @@ def _select_source_views_for_holes(
         # A simple heuristic: compute target view projection of hole pixels
         # and see if source view can see that 3D region
         # For efficiency, we just accept views that have any visible Gaussians
+        if depth_maps is not None:
+            cam = {**cam, "surface_depth": depth_maps[idx]}
         source_views.append(cam)
 
     return source_views

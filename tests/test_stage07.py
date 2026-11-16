@@ -1522,3 +1522,188 @@ class TestPipelineNovelCameraPlacement:
         cams = _make_novel_cameras(config, tmp_path / "sparse", np.zeros(3), 2.0)
         radii = sorted({round(float(np.linalg.norm(_center(c["viewmat"]))), 3) for c in cams})
         assert radii == [1.0, 2.0, 3.0]
+
+
+# ===================================================================
+# ShareGS clone depth: copies go onto the visible surface
+# ===================================================================
+
+
+def _plane_gaussians(depth: float, half: float, n: int = 60, scale: float = 0.05) -> dict:
+    """Grid of Gaussians on the plane z = -depth (in front of a -Z camera at the origin)."""
+    xs, ys = np.meshgrid(np.linspace(-half, half, n), np.linspace(-half, half, n))
+    count = xs.size
+    return {
+        "positions": np.stack([xs.ravel(), ys.ravel(), np.full(count, -depth)], 1).astype(
+            np.float32
+        ),
+        "colors": np.full((count, 3), 0.5, dtype=np.float32),
+        "opacities": np.full(count, 0.9, dtype=np.float32),
+        "scales": np.full((count, 3), scale, dtype=np.float32),
+        "rotations": np.tile([1.0, 0.0, 0.0, 0.0], (count, 1)).astype(np.float32),
+    }
+
+
+def _concat_gaussians(*parts: dict) -> dict:
+    return {key: np.concatenate([p[key] for p in parts], axis=0) for key in parts[0]}
+
+
+_SHAREGS_INTRINSICS = {"fx": 32.0, "fy": 32.0, "cx": 32.0, "cy": 32.0, "height": 64, "width": 64}
+_SHAREGS_CAM = {"viewmat": np.eye(4, dtype=np.float32), "fov": 90.0, "height": 64, "width": 64,
+                "forward_sign": -1.0}
+
+
+def _new_depths(result: dict, n_before: int) -> np.ndarray:
+    return -result["positions"][n_before:, 2]
+
+
+class TestShareGSCloneDepth:
+    """Clones must land on the surface the novel camera sees, not behind or before it."""
+
+    def test_front_most_index_map_keeps_the_nearest_point(self) -> None:
+        from sphereforge.stages.stage07_occlusion.projection import front_most_index_map
+
+        index_map = front_most_index_map(
+            np.array([7, 3, 9, 4]),
+            px=np.array([1, 1, 1, 0]),
+            py=np.array([0, 0, 0, 1]),
+            depth=np.array([5.0, 2.0, 8.0, 1.0]),
+            height=2,
+            width=2,
+        )
+        assert index_map.tolist() == [[-1, 3], [4, -1]]
+
+    def test_homogenize_clones_the_visible_surface_not_what_it_hides(self) -> None:
+        """A wall at depth 10 hides a second layer at depth 20 that projects onto the same pixels.
+
+        The old index map kept whichever Gaussian numpy wrote last (the hidden one) and
+        cloned it at depth 20, behind the wall.
+        """
+        from sphereforge.stages.stage07_occlusion.sharegs_homogenize import homogenize_gaussians
+
+        gaussians = _concat_gaussians(_plane_gaussians(10.0, 9.0), _plane_gaussians(20.0, 18.0))
+        n_before = gaussians["positions"].shape[0]
+        hole = np.zeros((64, 64), dtype=bool)
+        hole[24:40, 24:40] = True
+        result = homogenize_gaussians(
+            gaussians, hole, _SHAREGS_CAM["viewmat"], _SHAREGS_INTRINSICS, forward_sign=-1.0
+        )
+        depths = _new_depths(result, n_before)
+        assert depths.size > 0
+        np.testing.assert_allclose(depths, 10.0, atol=1e-3)
+
+    def test_homogenize_skips_floaters_off_the_rendered_surface(self) -> None:
+        from sphereforge.stages.stage07_occlusion.sharegs_homogenize import homogenize_gaussians
+
+        floaters = _plane_gaussians(5.0, 1.5, n=20)
+        gaussians = _concat_gaussians(_plane_gaussians(10.0, 9.0), floaters)
+        n_before = gaussians["positions"].shape[0]
+        hole = np.zeros((64, 64), dtype=bool)
+        hole[24:40, 24:40] = True
+
+        plain = homogenize_gaussians(
+            gaussians, hole, _SHAREGS_CAM["viewmat"], _SHAREGS_INTRINSICS, forward_sign=-1.0
+        )
+        assert np.any(np.abs(_new_depths(plain, n_before) - 5.0) < 1e-3)
+
+        result = homogenize_gaussians(
+            gaussians,
+            hole,
+            _SHAREGS_CAM["viewmat"],
+            _SHAREGS_INTRINSICS,
+            forward_sign=-1.0,
+            surface_depth=np.full((64, 64), 10.0, dtype=np.float32),
+        )
+        depths = _new_depths(result, n_before)
+        assert depths.size > 0
+        np.testing.assert_allclose(depths, 10.0, atol=1e-3)
+
+    def test_homogenize_caps_clone_scale_at_the_sampling_spacing(self) -> None:
+        from sphereforge.common.gaussian_parameters import scales_to_activated
+        from sphereforge.stages.stage07_occlusion.sharegs_homogenize import homogenize_gaussians
+
+        gaussians = _plane_gaussians(10.0, 9.0, scale=2.0)  # 3-sigma reach of 6 units
+        n_before = gaussians["positions"].shape[0]
+        hole = np.zeros((64, 64), dtype=bool)
+        hole[24:40, 24:40] = True
+        result = homogenize_gaussians(
+            gaussians, hole, _SHAREGS_CAM["viewmat"], _SHAREGS_INTRINSICS, forward_sign=-1.0
+        )
+        new_scales = scales_to_activated(result["scales"][n_before:])
+        assert new_scales.size > 0
+        # stride 4 px at depth 10 with fx 32 -> 1.25 units, well under the 2.4 inflated source.
+        assert float(new_scales.max()) <= 4 * 10.0 / 32.0 + 1e-4
+
+    def test_cap_scales_preserves_log_encoding(self) -> None:
+        from sphereforge.common.gaussian_parameters import cap_scales
+
+        log_scales = np.log(np.array([[0.5, 2.0, 4.0]], dtype=np.float32))
+        capped = cap_scales(log_scales, 1.0, log_encoded=True)
+        np.testing.assert_allclose(np.exp(capped), [[0.5, 1.0, 1.0]], rtol=1e-6)
+        np.testing.assert_allclose(
+            cap_scales(np.array([[0.5, 2.0, 4.0]]), np.array([3.0])), [[0.5, 2.0, 3.0]]
+        )
+
+    def test_hole_background_depth_takes_the_far_rim(self) -> None:
+        from sphereforge.stages.stage07_occlusion.sharegs_reuse import hole_background_depth
+
+        surface = np.full((64, 64), 10.0, dtype=np.float32)
+        surface[:, :28] = 4.0  # an occluder on the left rim
+        hole = np.zeros((64, 64), dtype=bool)
+        hole[20:44, 28:36] = True
+        hole[2:5, 50:53] = True  # a second hole entirely on the background
+        background = hole_background_depth(hole, surface)
+        assert np.all(background[hole] == 10.0)
+        assert np.all(background[~hole] == 0.0)
+
+    def _occluded_wall_scene(self) -> tuple[dict, np.ndarray, np.ndarray]:
+        wall = _plane_gaussians(10.0, 9.0)
+        occluder = _plane_gaussians(4.0, 1.0, n=30)
+        occluder["positions"][:, 0] -= 2.2  # x in [-3.2, -1.2], left of the hole
+        surface = np.full((64, 64), 10.0, dtype=np.float32)
+        surface[:, :28] = 4.0
+        hole = np.zeros((64, 64), dtype=bool)
+        hole[20:44, 28:36] = True
+        return _concat_gaussians(wall, occluder), hole, surface
+
+    def test_reuse_fills_behind_foreground_holes_at_the_background_depth(self) -> None:
+        from sphereforge.stages.stage07_occlusion.novel_cameras import look_at_viewmat
+        from sphereforge.stages.stage07_occlusion.sharegs_reuse import reuse_patches
+
+        gaussians, hole, surface = self._occluded_wall_scene()
+        n_before = gaussians["positions"].shape[0]
+        source = dict(_SHAREGS_CAM)
+        source["viewmat"] = look_at_viewmat(
+            np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0]), np.array([0.0, 1.0, 0.0])
+        )
+        result = reuse_patches(
+            gaussians, hole, _SHAREGS_CAM, [source], {}, surface_depth=surface
+        )
+        depths = _new_depths(result, n_before)
+        assert depths.size > 0
+        np.testing.assert_allclose(depths, 10.0, atol=1e-3)
+        # Each copy projects back into the hole it fills.
+        pos = result["positions"][n_before:]
+        px = np.round(pos[:, 0] / depths * 32 + 32).astype(int)
+        py = np.round(pos[:, 1] / depths * 32 + 32).astype(int)
+        assert np.all(hole[py, px])
+
+    def test_reuse_ignores_source_views_blocked_in_front_of_the_hole(self) -> None:
+        from sphereforge.stages.stage07_occlusion.sharegs_reuse import reuse_patches
+
+        gaussians, hole, surface = self._occluded_wall_scene()
+        blocker = _plane_gaussians(4.0, 3.0, n=40)  # covers the whole hole from the origin
+        gaussians = _concat_gaussians(gaussians, blocker)
+        n_before = gaussians["positions"].shape[0]
+        # The blocker's centres leave pixel gaps where the wall shows through, so the
+        # source view's rendered depth decides what it can see.
+        source = dict(_SHAREGS_CAM)
+        source["surface_depth"] = surface.copy()
+        source["surface_depth"][8:56, 8:56] = 4.0
+        result = reuse_patches(gaussians, hole, _SHAREGS_CAM, [source], {}, surface_depth=surface)
+        assert result["positions"].shape[0] == n_before
+
+        # The same source with an unblocked rendered depth is used.
+        source["surface_depth"] = np.full((64, 64), 10.0, dtype=np.float32)
+        result = reuse_patches(gaussians, hole, _SHAREGS_CAM, [source], {}, surface_depth=surface)
+        assert result["positions"].shape[0] > n_before

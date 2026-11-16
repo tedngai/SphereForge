@@ -117,3 +117,32 @@ def to_standard_3dgs_encoding(
     logits = np.log(activated_opacity / (1.0 - activated_opacity)).astype(np.float32)
     log_scales = np.log(np.maximum(scales_to_activated(scales), 1e-12)).astype(np.float32)
     return logits, log_scales
+
+
+def cap_scales(
+    scales: np.ndarray, max_activated: np.ndarray | float, log_encoded: bool | None = None
+) -> np.ndarray:
+    """Clamp Gaussian scales to a maximum while preserving the input encoding.
+
+    Args:
+        scales: Scale array ``(N, 3)`` in activated or raw-log-scale form.
+        max_activated: Largest allowed activated scale, a scalar or ``(N,)``.
+        log_encoded: Whether ``scales`` holds log scales. ``None`` infers it
+            from the values; pass it when ``scales`` is a subset of a larger
+            array, since a few rows can be ambiguous on their own.
+
+    Returns:
+        Array with the same shape and encoding as the input.
+    """
+    scales = np.asarray(scales, dtype=np.float32)
+    if scales.size == 0:
+        return scales.copy()
+    if log_encoded is None:
+        log_encoded = bool(np.any(scales <= 0.0))
+    cap = np.asarray(max_activated, dtype=np.float32)
+    if cap.ndim == 1:
+        cap = cap[:, None]
+    cap = np.maximum(cap, 1e-12)
+    if log_encoded:
+        return np.minimum(scales, np.log(cap)).astype(np.float32)
+    return np.minimum(scales, cap).astype(np.float32)

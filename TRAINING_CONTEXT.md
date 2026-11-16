@@ -1291,3 +1291,49 @@ Not touched, not verified: GS-Diff's `_render_view_gsplat` (and the
 distillation renders) pass the -Z-forward novel viewmats straight to gsplat,
 which expects +Z forward, so those renders likely face backwards. The hole
 renderer flips them (`_gsplat_alpha_and_depth`); the same fix may apply there.
+
+## 2026-11-16 — ShareGS clone depth; the synthetic room has no disocclusions
+
+Ground truth first (`diag_gt.py`-style check: ray-cast each novel-view hole
+pixel into the synthetic room, then test whether any training camera sees that
+point). Of 9,230 sampled hole pixels in the 12 interior novel views, **100%**
+lie on a surface some training camera sees. Their median alpha is 0.46, just
+under the 0.5 hole threshold: they are thin spots in the trained scene, not
+disocclusions. From viewpoints this close to a dense 360 path the room has no
+real occlusions to fill, so the training-view guard is right to drop what
+Stage 7 adds there, whatever depth it picks. The previous section's "real
+occlusions behind the boxes are not reached" was a guess; this rules it out.
+
+The ShareGS depth logic still had genuine bugs, now fixed:
+
+- Seed maps kept whichever Gaussian numpy wrote last per pixel (often one
+  hidden behind the visible surface), clamped out-of-frame Gaussians onto the
+  border, and `reuse_patches` looked seeds up at the *same pixel coordinates*
+  in another camera. Now: `projection.front_most_index_map` (z-buffer), frame
+  culling, and homogenize seeds must lie within 10% of the rendered gsplat
+  depth (`surface_depth`, passed from the fill loop).
+- Homogenize clones inherited the full (inflated) source scale; the scale is
+  now capped at the sampling stride at the clone's depth (`cap_scales`).
+- Patch reuse fills each hole at its background depth (75th percentile of the
+  rendered rim depth, `hole_background_depth`), copies the Gaussian a source
+  view shows at that 3-D point, and skips source views whose rendered depth
+  puts a surface in front of it.
+
+Forced fill on `data/e2e_main` (threshold 0, ShareGS only, no blending):
+
+| | added | guard drop | within 0.1 m of GT surface | GT dist p90 | 3-sigma radius p50 |
+|---|---|---|---|---|---|
+| homogenize, before | 34,801 | 100% | 42.4% | 0.48 m | 0.255 m |
+| homogenize, after | 38,140 | 99.9% | 45.8% | 0.36 m | 0.039 m |
+| patch reuse, before | 380 | 97.4% | 19.7% | 0.79 m | 0.099 m |
+| patch reuse, after | 964 | 99.3% | 45.6% | 0.25 m | 0.094 m |
+
+Exact-bounds "inside room" fell (homogenize 72% -> 57%) because clones now
+follow the rendered surface, which in these thin regions sits just behind the
+walls; the old clones scattered both ways. The production run is unchanged:
+3.05% holes is under the 5% threshold, so Stage 7 adds nothing (30.83 dB).
+
+Next: the thin spots are a Stage 6 artefact (mean opacity 0.14, 25% of
+Gaussians outside the room), not a Stage 7 job. Testing Stage 7 needs a scene
+with real occlusions (a sparser path, or a camera path that never sees behind
+an object).

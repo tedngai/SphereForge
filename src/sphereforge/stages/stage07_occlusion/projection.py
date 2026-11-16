@@ -53,3 +53,41 @@ def world_to_camera_with_positive_depth(
         forward_sign = -1.0 if float(forward_sign) < 0 else 1.0
     positive_depth = camera_points[:, 2] * forward_sign
     return camera_points, positive_depth, forward_sign
+
+
+def front_most_index_map(
+    indices: np.ndarray,
+    px: np.ndarray,
+    py: np.ndarray,
+    depth: np.ndarray,
+    height: int,
+    width: int,
+) -> np.ndarray:
+    """Map each pixel to the nearest point projecting into it.
+
+    A plain ``index_map[py, px] = indices`` keeps whichever point numpy writes
+    last, which is often one hidden behind the visible surface. ShareGS then
+    clones an occluded Gaussian at its occluded depth.
+
+    Args:
+        indices: Point indices of shape ``(M,)``.
+        px: Integer pixel columns, inside ``[0, width)``.
+        py: Integer pixel rows, inside ``[0, height)``.
+        depth: Positive depth of each point.
+        height: Image height.
+        width: Image width.
+
+    Returns:
+        Int32 array ``(height, width)`` holding the index of the front-most
+        point per pixel, or ``-1`` where no point lands.
+    """
+    index_map = np.full(height * width, -1, dtype=np.int32)
+    if len(indices) == 0:
+        return index_map.reshape(height, width)
+    linear = np.asarray(py, dtype=np.int64) * width + np.asarray(px, dtype=np.int64)
+    order = np.lexsort((np.asarray(depth), linear))
+    linear_sorted = linear[order]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = linear_sorted[1:] != linear_sorted[:-1]
+    index_map[linear_sorted[first]] = np.asarray(indices)[order[first]]
+    return index_map.reshape(height, width)
