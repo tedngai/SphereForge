@@ -102,9 +102,9 @@ src/sphereforge/
 - COLMAP is called via CLI (subprocess), not Python bindings
 
 ### Git Conventions
-- Branch per task: `feat/T2.3-camera-intrinsics`
+- Work directly on `main`. Do not create feature branches; commit to `main`.
 - Commit messages: `feat(stage02): implement camera intrinsics computation`
-- One PR per task — keep them small and reviewable
+- One commit per task — keep them small and reviewable
 
 ### GitHub Authentication
 
