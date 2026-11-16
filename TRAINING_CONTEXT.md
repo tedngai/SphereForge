@@ -1248,3 +1248,46 @@ baseline above. Stages 7-8 were damaging the trained scene; fixed:
   model the ShareGS patch-reuse helpers get an empty model.
 - `log_task_completion` appends to `PROGRESS.md` on every pipeline run and
   every test run; revert those entries before committing.
+
+## 2026-11-15 — Stage 7 novel cameras inside the capture; real hole detection
+
+Two causes made Stage 7 fill surfaces the photos already cover:
+
+1. **Camera placement.** The orbit radius (median Gaussian distance) was 13.5
+   units in a room about +-12 wide, so two of three rings sat on or outside the
+   walls. `generate_interior_cameras` now places cameras along the registered
+   training path (centres `-R^T t`, deduplicated, chained by nearest neighbour
+   because COLMAP image ids are not in capture order), offset by up to
+   `stage07.novel_camera_jitter` (0.25) of the path extent, each looking four
+   ways around the up axis estimated from the training cameras. The orbit is
+   the fallback with no sparse model, or `novel_camera_placement: orbit`.
+   Novel cameras carry `forward_sign = -1`; the projection helper used to vote
+   on the forward axis, which is a coin flip for a camera inside the scene.
+2. **Hole detection.** The centre-splat approximation reported 33.5% holes per
+   interior view where a gsplat render finds 3.0% (orbit: 41% vs 3.8%).
+   Hole detection now rasterises with gsplat (`hole_detection_renderer`,
+   falls back to the approximation without CUDA gsplat).
+
+Synthetic room, Stages 7-8 rerun (`e2e_main.yaml`, threshold 0.05):
+
+| Run | Stage 7 added (kept / proposed) | final.ply PSNR | Inside room |
+|---|---|---|---|
+| Orbit + approximate holes (previous) | 6,667 / 86,559 | 30.73 dB | 72.1% |
+| Interior + approximate holes | 75 / 86,280 | 30.83 dB | 74.5% |
+| Interior + gsplat holes (current) | 0 / 0 (3.05% holes < 5%, stops in 4 s) | 30.83 dB | 74.5% |
+| Same, forced with threshold 0 | 0 / 35,204 | 30.83 dB | 74.5% |
+
+The forced run shows what is left: 92.6% of ShareGS additions land on pixels a
+training view renders as empty (Stage 6 coverage gaps the photos did see,
+not disocclusions), and 94.4% sit in front of or on an observed surface
+(median 13% in front): `homogenize_gaussians` places each clone at the depth
+of the nearest projected Gaussian, often a foreground face. Real occlusions
+here (floor and wall behind the four boxes) are not being reached. Next
+candidates: give ShareGS a background depth for hole pixels (e.g. the
+farther neighbour, or the gsplat depth of the surrounding surface), and add
+pitched / higher novel cameras that look over the boxes.
+
+Not touched, not verified: GS-Diff's `_render_view_gsplat` (and the
+distillation renders) pass the -Z-forward novel viewmats straight to gsplat,
+which expects +Z forward, so those renders likely face backwards. The hole
+renderer flips them (`_gsplat_alpha_and_depth`); the same fix may apply there.

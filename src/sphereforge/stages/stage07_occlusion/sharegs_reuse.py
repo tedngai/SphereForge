@@ -82,7 +82,9 @@ def reuse_patches(
     target_cx = W / 2.0
     target_cy = H / 2.0
     target_cam_to_world = np.linalg.inv(target_viewmat)
-    _, target_depth, target_forward_sign = world_to_camera_with_positive_depth(positions, target_viewmat)
+    _, target_depth, target_forward_sign = world_to_camera_with_positive_depth(
+        positions, target_viewmat, target_view.get("forward_sign")
+    )
 
     reused_positions = []
     reused_colors = []
@@ -105,7 +107,9 @@ def reuse_patches(
         cy = sv_H / 2.0
 
         # Project existing Gaussians into this source view
-        cam_pos, depth, _forward_sign = world_to_camera_with_positive_depth(positions, viewmat)
+        cam_pos, depth, _forward_sign = world_to_camera_with_positive_depth(
+            positions, viewmat, sv.get("forward_sign")
+        )
         visible = depth > 1e-6
 
         if not np.any(visible):

@@ -79,6 +79,7 @@ def fill_holes_iterative(
     # Everything present on entry was trained against real photographs in
     # Stage 6. Diffusion distillation may only adjust what Stage 7 adds.
     n_input = int(gaussians["positions"].shape[0])
+    renderer = getattr(config, "hole_detection_renderer", "gsplat")
 
     for round_idx in range(config.refine_rounds):
         logger.info("=== Iterative fill round %d / %d ===", round_idx + 1, config.refine_rounds)
@@ -91,8 +92,7 @@ def fill_holes_iterative(
         per_cam_gap_classes: list[np.ndarray] = []
 
         for _cam_idx, cam in enumerate(novel_cameras):
-            # Approximate rendering: project Gaussians and check coverage
-            alpha_map, depth_map = _approximate_alpha_and_depth_render(gaussians, cam)
+            alpha_map, depth_map = _render_alpha_and_depth(gaussians, cam, renderer)
             hole_mask = detect_holes(alpha_map, threshold=0.5)
             per_cam_masks.append(hole_mask)
             per_cam_depths.append(depth_map)
@@ -209,6 +209,7 @@ def fill_holes_iterative(
                         cam["viewmat"],
                         intrinsics,
                         max_new_gaussians=homogenize_budget,
+                        forward_sign=cam.get("forward_sign"),
                     )
                     camera_added += int(gaussians["positions"].shape[0]) - n_before
 
@@ -286,7 +287,7 @@ def fill_holes_iterative(
         total_hole_pixels = 0
         total_pixels = 0
         for cam in novel_cameras:
-            alpha_map, _ = _approximate_alpha_and_depth_render(gaussians, cam)
+            alpha_map, _ = _render_alpha_and_depth(gaussians, cam, renderer)
             hole_mask = detect_holes(alpha_map, threshold=0.5)
             total_hole_pixels += int(np.sum(hole_mask))
             total_pixels += hole_mask.size
@@ -303,7 +304,7 @@ def fill_holes_iterative(
     final_holes = 0
     final_pixels = 0
     for cam in novel_cameras:
-        alpha_map, _ = _approximate_alpha_and_depth_render(gaussians, cam)
+        alpha_map, _ = _render_alpha_and_depth(gaussians, cam, renderer)
         hole_mask = detect_holes(alpha_map, threshold=0.5)
         final_holes += int(np.sum(hole_mask))
         final_pixels += hole_mask.size
@@ -322,6 +323,119 @@ def _copy_gaussians(gaussians: dict) -> dict:
     if "sh_coeffs" in gaussians and gaussians["sh_coeffs"] is not None:
         result["sh_coeffs"] = np.array(gaussians["sh_coeffs"], copy=True)
     return result
+
+
+def _fill_depth_holes(depth_map: np.ndarray) -> np.ndarray:
+    """Give empty depth pixels the nearest valid depth (for gap classification)."""
+    valid_depth = depth_map > 1e-6
+    if not np.any(valid_depth) or np.all(valid_depth):
+        return depth_map
+    from scipy.ndimage import distance_transform_edt
+
+    _dist, nearest_idx = distance_transform_edt(~valid_depth, return_indices=True)
+    return np.where(valid_depth, depth_map, depth_map[nearest_idx[0], nearest_idx[1]])
+
+
+def _render_alpha_and_depth(
+    gaussians: dict, cam: dict, renderer: str = "gsplat"
+) -> tuple[np.ndarray, np.ndarray]:
+    """Render alpha and depth of a novel view for hole detection.
+
+    The gsplat rasteriser is used when ``renderer`` is ``"gsplat"`` and it is
+    available; otherwise the centre-splat approximation. The approximation
+    over-reports holes badly: on the synthetic room it called 33% of each
+    interior novel view a hole where gsplat found 3%, so Stage 7 filled
+    surfaces the photographs already covered and the training-view guard then
+    had to drop nearly all of it.
+
+    Args:
+        gaussians: Gaussians dict.
+        cam: Camera dict with ``viewmat``, ``fov``, ``height``, ``width`` and
+            optionally ``forward_sign``.
+        renderer: ``"gsplat"`` (with fallback) or ``"approximate"``.
+
+    Returns:
+        Tuple of (alpha_map, depth_map), each (H, W), in the pixel layout of
+        :func:`_approximate_alpha_and_depth_render`, which the ShareGS
+        back-projection expects.
+    """
+    if renderer == "gsplat":
+        rendered = _gsplat_alpha_and_depth(gaussians, cam)
+        if rendered is not None:
+            return rendered
+    return _approximate_alpha_and_depth_render(gaussians, cam)
+
+
+_GSPLAT_HOLE_RENDER_WARNED = False
+
+
+def _gsplat_alpha_and_depth(gaussians: dict, cam: dict) -> tuple[np.ndarray, np.ndarray] | None:
+    """Rasterise alpha and expected depth with gsplat, or ``None`` if unavailable."""
+    global _GSPLAT_HOLE_RENDER_WARNED
+    try:
+        import torch
+
+        from sphereforge.stages.stage06_optimization import training_loop
+
+        if not training_loop._HAS_GSPLAT or not torch.cuda.is_available():
+            return None
+
+        viewmat = np.asarray(cam["viewmat"], dtype=np.float64)
+        H = int(cam.get("height", 1024))
+        W = int(cam.get("width", 1024))
+        fov = float(cam.get("fov", 90.0))
+        fx = (W / 2.0) / np.tan(np.radians(fov) / 2.0)
+        positions = np.asarray(gaussians["positions"], dtype=np.float32)
+        forward_sign = cam.get("forward_sign")
+        if forward_sign is None:
+            _, _, forward_sign = world_to_camera_with_positive_depth(positions, viewmat)
+        # gsplat wants OpenCV cameras (+Z forward, +Y down). A -Z-forward Stage 7
+        # camera has rows [right; up; -forward]; negating rows 1-2 gives
+        # [right; down; forward]. Its image rows then run top-down, while the
+        # Stage 7 projection (py = y_up / depth * fy + cy) runs bottom-up, so
+        # the render is flipped vertically to match.
+        flip_rows = float(forward_sign) < 0
+        if flip_rows:
+            viewmat = np.diag([1.0, -1.0, -1.0, 1.0]) @ viewmat
+
+        device = torch.device("cuda")
+        quats = torch.from_numpy(np.asarray(gaussians["rotations"], dtype=np.float32)).to(device)
+        quats = quats / quats.norm(dim=1, keepdim=True).clamp(min=1e-8)
+        K = torch.tensor(
+            [[fx, 0.0, W / 2.0], [0.0, fx, H / 2.0], [0.0, 0.0, 1.0]],
+            dtype=torch.float32,
+            device=device,
+        )
+        with torch.no_grad():
+            _rgb, depth, alpha = training_loop.render_gaussians(
+                means=torch.from_numpy(positions).to(device),
+                quats=quats,
+                scales=torch.from_numpy(scales_to_activated(gaussians["scales"])).to(device),
+                opacities=torch.from_numpy(
+                    opacities_to_activated(gaussians["opacities"])
+                ).to(device),
+                colors=torch.zeros((positions.shape[0], 1, 3), dtype=torch.float32, device=device),
+                viewmat=torch.from_numpy(viewmat.astype(np.float32)).to(device),
+                K=K,
+                fov=fov,
+                image_height=H,
+                image_width=W,
+                sh_degree=0,
+            )
+        alpha_map = alpha.detach().float().cpu().numpy().reshape(H, W)
+        depth_map = depth.detach().float().cpu().numpy().reshape(H, W)
+    except Exception as exc:  # rasteriser missing or failed
+        if not _GSPLAT_HOLE_RENDER_WARNED:
+            logger.warning("gsplat hole render failed (%s); using the approximate render", exc)
+            _GSPLAT_HOLE_RENDER_WARNED = True
+        return None
+
+    if flip_rows:
+        alpha_map = alpha_map[::-1]
+        depth_map = depth_map[::-1]
+    alpha_map = np.ascontiguousarray(np.clip(alpha_map, 0.0, 1.0), dtype=np.float32)
+    depth_map = np.ascontiguousarray(np.where(alpha_map > 1e-6, depth_map, 0.0), dtype=np.float32)
+    return alpha_map, _fill_depth_holes(depth_map)
 
 
 def _approximate_alpha_and_depth_render(
@@ -351,7 +465,9 @@ def _approximate_alpha_and_depth_render(
     fy = fx
     cx, cy = W / 2.0, H / 2.0
 
-    cam_pos, depth, _forward_sign = world_to_camera_with_positive_depth(positions, viewmat)
+    cam_pos, depth, _forward_sign = world_to_camera_with_positive_depth(
+        positions, viewmat, cam.get("forward_sign")
+    )
     visible = depth > 1e-6
 
     alpha_map = np.zeros((H, W), dtype=np.float32)
@@ -401,13 +517,7 @@ def _approximate_alpha_and_depth_render(
     alpha_map = np.clip(alpha_map, 0, 1)
 
     # Fill depth_map holes with nearest valid depth for gap classification
-    valid_depth = depth_map > 1e-6
-    if np.any(valid_depth):
-        from scipy.ndimage import distance_transform_edt
-        _dist, nearest_idx = distance_transform_edt(~valid_depth, return_indices=True)
-        depth_map = np.where(valid_depth, depth_map, depth_map[nearest_idx[0], nearest_idx[1]])
-
-    return alpha_map, depth_map
+    return alpha_map, _fill_depth_holes(depth_map)
 
 
 def _approximate_alpha_render(gaussians: dict, cam: dict) -> np.ndarray:
@@ -513,7 +623,9 @@ def _select_source_views_for_holes(
         fy = fx
         cx, cy = sv_W / 2.0, sv_H / 2.0
 
-        cam_pos, depth, _ = world_to_camera_with_positive_depth(positions, viewmat)
+        cam_pos, depth, _ = world_to_camera_with_positive_depth(
+            positions, viewmat, cam.get("forward_sign")
+        )
         visible = depth > 1e-6
 
         if not np.any(visible):

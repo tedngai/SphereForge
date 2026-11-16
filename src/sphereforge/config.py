@@ -276,7 +276,28 @@ class Stage07Config(BaseModel):
         default="sharegs_gsdiff", description="V2 default"
     )
     refine_cameras: int = Field(default=36, description="Novel-view cameras")
+    novel_camera_placement: Literal["interior", "orbit"] = Field(
+        default="interior",
+        description=(
+            "'interior' places novel cameras near the registered training camera "
+            "path, looking outward; 'orbit' rings the scene centre at 0.5-1.5x the "
+            "median Gaussian distance (used anyway when no sparse model is found)"
+        ),
+    )
+    novel_camera_jitter: float = Field(
+        default=0.25,
+        ge=0.0,
+        description="Interior cameras: max offset from the training path, as a fraction of its extent",
+    )
     refine_hole_threshold: float = Field(default=0.02, description="Stop when holes < 2%")
+    hole_detection_renderer: Literal["gsplat", "approximate"] = Field(
+        default="gsplat",
+        description=(
+            "Renderer for novel-view hole detection: 'gsplat' rasterises the real "
+            "coverage (falls back to 'approximate' without CUDA gsplat); "
+            "'approximate' splats Gaussian centres and over-reports holes ~10x"
+        ),
+    )
 
     # ShareGS pre-pass
     sharegs_enabled: bool = Field(default=True, description="V2: lightweight gap fill before diffusion")

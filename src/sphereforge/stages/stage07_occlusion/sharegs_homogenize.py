@@ -28,6 +28,7 @@ def homogenize_gaussians(
     intrinsics: dict,
     feature_radius: int = 5,
     max_new_gaussians: int | None = None,
+    forward_sign: float | None = None,
 ) -> dict:
     """Fill holes by cloning and adjusting neighbouring Gaussians.
 
@@ -49,6 +50,8 @@ def homogenize_gaussians(
             when selecting the best source Gaussian (default 5).
         max_new_gaussians: Optional hard cap for the number of new Gaussians
             added in this call.
+        forward_sign: Camera-space forward axis sign (``-1.0`` for the -Z
+            forward novel cameras). ``None`` guesses it from the points.
 
     Returns:
         Updated gaussians dict with new Gaussians appended to fill holes.
@@ -83,6 +86,7 @@ def homogenize_gaussians(
     cam_positions, positive_depth, forward_sign = world_to_camera_with_positive_depth(
         positions,
         camera_pose,
+        forward_sign,
     )
 
     valid_mask = positive_depth > 1e-6

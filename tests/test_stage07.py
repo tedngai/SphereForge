@@ -1222,3 +1222,303 @@ class TestTrainingViewGuard:
         assert dropped == 0 and out is scene
         out, dropped = drop_additions_visible_in_training_views(scene, 4, tmp_path / "missing")
         assert dropped == 0 and out["positions"].shape[0] == 6
+
+
+# ===================================================================
+# Interior novel cameras (placed along the training camera path)
+# ===================================================================
+
+
+def _yaw_viewmat(center: np.ndarray, yaw: float) -> np.ndarray:
+    """COLMAP-style (+Z forward, +Y down) world-to-camera matrix rotated about Y."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    R = np.array([[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]])
+    viewmat = np.eye(4)
+    viewmat[:3, :3] = R
+    viewmat[:3, 3] = -R @ center
+    return viewmat
+
+
+def _rig_path(n_frames: int = 8, n_yaw: int = 4) -> tuple[list[np.ndarray], np.ndarray]:
+    """A rig walking a straight line from (-2, 0, -1) to (2, 0, 1), several yaws per stop."""
+    centers = np.stack(
+        [np.linspace(-2.0, 2.0, n_frames), np.zeros(n_frames), np.linspace(-1.0, 1.0, n_frames)],
+        axis=1,
+    )
+    mats = [_yaw_viewmat(c, 2.0 * math.pi * k / n_yaw) for c in centers for k in range(n_yaw)]
+    return mats, centers
+
+
+def _center(viewmat: np.ndarray) -> np.ndarray:
+    viewmat = np.asarray(viewmat, dtype=np.float64)
+    return -viewmat[:3, :3].T @ viewmat[:3, 3]
+
+
+def _distance_to_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    t = np.clip(np.dot(p - a, b - a) / np.dot(b - a, b - a), 0.0, 1.0)
+    return float(np.linalg.norm(p - (a + t * (b - a))))
+
+
+class TestInteriorNovelCameras:
+    """generate_interior_cameras keeps novel cameras inside the captured volume."""
+
+    def test_camera_centers_from_viewmats(self) -> None:
+        from sphereforge.stages.stage07_occlusion.novel_cameras import (
+            camera_centers_from_viewmats,
+        )
+
+        expected = np.array([[1.0, 2.0, 3.0], [-0.5, 0.0, 4.0]])
+        mats = [_yaw_viewmat(expected[0], 0.3), _yaw_viewmat(expected[1], -1.2)]
+        np.testing.assert_allclose(camera_centers_from_viewmats(mats), expected, atol=1e-9)
+
+    def test_up_vector_from_pitched_rig(self) -> None:
+        """Pitched views average out; +Y-down COLMAP cameras give world up = -Y."""
+        from sphereforge.stages.stage07_occlusion.novel_cameras import estimate_up_vector
+
+        mats = []
+        for pitch in (-0.6, 0.0, 0.6):
+            cp, sp = math.cos(pitch), math.sin(pitch)
+            pitch_R = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+            for k in range(4):
+                m = _yaw_viewmat(np.zeros(3), k * math.pi / 2)
+                m[:3, :3] = pitch_R @ m[:3, :3]
+                mats.append(m)
+        up = estimate_up_vector(mats)
+        assert up is not None
+        assert float(up @ np.array([0.0, -1.0, 0.0])) > 0.99
+
+    def test_cameras_stay_near_training_path(self) -> None:
+        """Every camera is within the jitter radius of the path, spread along it."""
+        from sphereforge.stages.stage07_occlusion.novel_cameras import generate_interior_cameras
+
+        mats, centers = _rig_path()
+        extent = float(np.linalg.norm(centers.max(0) - centers.min(0)))
+        jitter = 0.2
+        cams = generate_interior_cameras(mats, n_cameras=12, jitter_fraction=jitter)
+
+        assert len(cams) == 12
+        for cam in cams:
+            assert cam["viewmat"].shape == (4, 4)
+            assert cam["forward_sign"] == -1.0
+            d = _distance_to_segment(_center(cam["viewmat"]), centers[0], centers[-1])
+            assert d <= jitter * extent + 1e-4
+        # Positions spread along the whole path rather than bunching at one end.
+        positions = np.array([_center(c["viewmat"]) for c in cams])
+        span = centers[-1] - centers[0]
+        along = (positions - centers[0]) @ span / float(span @ span)
+        assert along.min() < 0.35 and along.max() > 0.65
+
+    def test_cameras_look_outward_horizontally(self) -> None:
+        """Each position looks in n_look_directions horizontal directions, -Z forward."""
+        from sphereforge.stages.stage07_occlusion.novel_cameras import generate_interior_cameras
+
+        mats, _centers = _rig_path()
+        cams = generate_interior_cameras(mats, n_cameras=8, n_look_directions=4)
+        quarter_turns = np.array([[1, 0, -1, 0], [0, 1, 0, -1], [-1, 0, 1, 0], [0, -1, 0, 1]])
+        for group in (cams[:4], cams[4:]):
+            positions = [_center(c["viewmat"]) for c in group]
+            np.testing.assert_allclose(positions, [positions[0]] * 4, atol=1e-4)
+            forwards = np.array(
+                [-np.asarray(c["viewmat"], dtype=np.float64)[2, :3] for c in group]
+            )
+            np.testing.assert_allclose(forwards[:, 1], 0.0, atol=1e-6)  # perpendicular to up
+            np.testing.assert_allclose(forwards @ forwards.T, quarter_turns, atol=1e-6)
+            # A point straight ahead has negative camera Z (the Stage 7 convention).
+            ahead = positions[0] + forwards[0]
+            z = (np.asarray(group[0]["viewmat"], dtype=np.float64) @ np.append(ahead, 1.0))[2]
+            assert z == pytest.approx(-1.0, abs=1e-4)
+
+    def test_independent_of_image_order(self) -> None:
+        """COLMAP image ids do not follow capture order; placement must not depend on it."""
+        from sphereforge.stages.stage07_occlusion.novel_cameras import generate_interior_cameras
+
+        mats, _centers = _rig_path()
+        shuffled = [mats[i] for i in np.random.default_rng(3).permutation(len(mats))]
+        a = generate_interior_cameras(mats, n_cameras=12, seed=1)
+        b = generate_interior_cameras(shuffled, n_cameras=12, seed=1)
+        for ca, cb in zip(a, b, strict=True):
+            np.testing.assert_allclose(ca["viewmat"], cb["viewmat"], atol=1e-5)
+
+    def test_static_capture_uses_min_offset(self) -> None:
+        """A capture that never moved still gets cameras offset by about min_offset."""
+        from sphereforge.stages.stage07_occlusion.novel_cameras import generate_interior_cameras
+
+        centre = np.array([0.5, -0.2, 1.0])
+        mats = [_yaw_viewmat(centre, k * math.pi / 2) for k in range(4)]
+        cams = generate_interior_cameras(mats, n_cameras=8, min_offset=0.4)
+        assert len(cams) == 8
+        for cam in cams:
+            d = float(np.linalg.norm(_center(cam["viewmat"]) - centre))
+            assert 0.2 - 1e-4 <= d <= 0.4 + 1e-4
+
+    def test_empty_training_set(self) -> None:
+        from sphereforge.stages.stage07_occlusion.novel_cameras import generate_interior_cameras
+
+        assert generate_interior_cameras([], n_cameras=12) == []
+
+    def test_interior_camera_projects_what_is_ahead(self) -> None:
+        """Inside a room most points can lie behind a camera; the known sign still works.
+
+        The majority-vote fallback in the projection helper flips such a camera
+        to look backwards, which is why novel cameras carry ``forward_sign``.
+        """
+        from sphereforge.stages.stage07_occlusion.novel_cameras import look_at_viewmat
+        from sphereforge.stages.stage07_occlusion.projection import (
+            world_to_camera_with_positive_depth,
+        )
+
+        viewmat = look_at_viewmat(np.zeros(3), np.array([1.0, 0.0, 0.0]))
+        ahead = np.array([[3.0, 0.0, 0.0]])
+        behind = np.tile([[-3.0, 0.0, 0.0]], (5, 1))
+        points = np.concatenate([ahead, behind]).astype(np.float32)
+
+        _, depth, sign = world_to_camera_with_positive_depth(points, viewmat, -1.0)
+        assert sign == -1.0
+        assert depth[0] == pytest.approx(3.0) and np.all(depth[1:] < 0)
+
+        _, guessed_depth, guessed_sign = world_to_camera_with_positive_depth(points, viewmat)
+        assert guessed_sign == 1.0 and guessed_depth[0] < 0  # the vote gets it wrong
+
+
+def _patch_scene(viewmat: np.ndarray) -> dict:
+    """A dense plane of small Gaussians filling the upper-left quadrant of a view."""
+    cam_to_world = np.linalg.inv(np.asarray(viewmat, dtype=np.float64))
+    xs, ys = np.meshgrid(np.linspace(-0.95, -0.05, 60), np.linspace(0.05, 0.95, 60))
+    # Stage 7 camera space: +X right, +Y up, looking down -Z; plane at depth 1.
+    cam_pts = np.stack([xs.ravel(), ys.ravel(), -np.ones(xs.size), np.ones(xs.size)], axis=1)
+    world = (cam_to_world @ cam_pts.T).T[:, :3]
+    n = world.shape[0]
+    return {
+        "positions": world.astype(np.float32),
+        "colors": np.full((n, 3), 0.5, dtype=np.float32),
+        "opacities": np.full(n, 0.99, dtype=np.float32),
+        "scales": np.full((n, 3), 0.02, dtype=np.float32),
+        "rotations": np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)).astype(np.float32),
+    }
+
+
+def _gsplat_cuda_available() -> bool:
+    from sphereforge.stages.stage06_optimization import training_loop
+
+    return bool(training_loop._HAS_GSPLAT and torch.cuda.is_available())
+
+
+class TestHoleDetectionRenderer:
+    """Novel-view hole detection renders real coverage when gsplat is available."""
+
+    @staticmethod
+    def _camera() -> dict:
+        from sphereforge.stages.stage07_occlusion.novel_cameras import look_at_viewmat
+
+        viewmat = look_at_viewmat(np.array([0.3, -0.1, 0.2]), np.array([1.0, 0.0, 0.5]))
+        return {
+            "viewmat": viewmat.astype(np.float32),
+            "fov": 90.0,
+            "height": 64,
+            "width": 64,
+            "forward_sign": -1.0,
+        }
+
+    def test_approximate_renderer_is_selectable(self) -> None:
+        from sphereforge.stages.stage07_occlusion.iterative_fill import (
+            _approximate_alpha_and_depth_render,
+            _render_alpha_and_depth,
+        )
+
+        cam = self._camera()
+        scene = _patch_scene(cam["viewmat"])
+        a_alpha, a_depth = _render_alpha_and_depth(scene, cam, "approximate")
+        e_alpha, e_depth = _approximate_alpha_and_depth_render(scene, cam)
+        np.testing.assert_array_equal(a_alpha, e_alpha)
+        np.testing.assert_array_equal(a_depth, e_depth)
+
+    def test_falls_back_without_gsplat(self, monkeypatch) -> None:
+        from sphereforge.stages.stage06_optimization import training_loop
+        from sphereforge.stages.stage07_occlusion.iterative_fill import (
+            _approximate_alpha_and_depth_render,
+            _render_alpha_and_depth,
+        )
+
+        monkeypatch.setattr(training_loop, "_HAS_GSPLAT", False)
+        cam = self._camera()
+        scene = _patch_scene(cam["viewmat"])
+        alpha, _ = _render_alpha_and_depth(scene, cam, "gsplat")
+        np.testing.assert_array_equal(alpha, _approximate_alpha_and_depth_render(scene, cam)[0])
+
+    @pytest.mark.gpu
+    @pytest.mark.skipif(not _gsplat_cuda_available(), reason="needs gsplat with CUDA")
+    def test_gsplat_matches_approximate_pixel_layout(self) -> None:
+        """Both renders put the patch in the same pixels; ShareGS back-projects by them."""
+        from sphereforge.stages.stage07_occlusion.iterative_fill import (
+            _approximate_alpha_and_depth_render,
+            _render_alpha_and_depth,
+        )
+
+        cam = self._camera()
+        scene = _patch_scene(cam["viewmat"])
+        g_alpha, g_depth = _render_alpha_and_depth(scene, cam, "gsplat")
+        a_alpha, _ = _approximate_alpha_and_depth_render(scene, cam)
+
+        g_cov, a_cov = g_alpha > 0.5, a_alpha > 0.5
+        iou = np.logical_and(g_cov, a_cov).sum() / np.logical_or(g_cov, a_cov).sum()
+        assert iou > 0.7
+        # Mostly one quadrant covered: about a quarter of the frame, not more.
+        assert 0.15 < g_cov.mean() < 0.4
+        assert np.median(g_depth[g_cov]) == pytest.approx(1.0, rel=0.1)
+
+
+def _write_text_sparse_model(model_dir, viewmats: list[np.ndarray]) -> None:
+    """Write a minimal COLMAP text model with one PINHOLE camera."""
+    from scipy.spatial.transform import Rotation
+
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "cameras.txt").write_text("1 PINHOLE 64 64 32 32 32 32\n", encoding="utf-8")
+    lines = []
+    for image_id, viewmat in enumerate(viewmats, start=1):
+        qx, qy, qz, qw = Rotation.from_matrix(viewmat[:3, :3]).as_quat()
+        tx, ty, tz = viewmat[:3, 3]
+        lines.append(f"{image_id} {qw} {qx} {qy} {qz} {tx} {ty} {tz} 1 img{image_id:03d}.png")
+        lines.append("0 0 -1")
+    (model_dir / "images.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class TestPipelineNovelCameraPlacement:
+    """run_stage07 places novel cameras from the sparse model when it can."""
+
+    def test_interior_from_sparse_model(self, tmp_path) -> None:
+        from sphereforge.config import Stage07Config
+        from sphereforge.stages.stage07_occlusion.pipeline import _make_novel_cameras
+
+        mats, centers = _rig_path()
+        _write_text_sparse_model(tmp_path / "sparse" / "0", mats)
+        config = Stage07Config(refine_cameras=12)
+        cams = _make_novel_cameras(config, tmp_path / "sparse", np.zeros(3), scene_radius=10.0)
+
+        assert len(cams) == 12
+        extent = float(np.linalg.norm(centers.max(0) - centers.min(0)))
+        for cam in cams:
+            d = _distance_to_segment(_center(cam["viewmat"]), centers[0], centers[-1])
+            # The orbit fallback would sit 5-15 units out; interior cameras hug the path.
+            assert d <= config.novel_camera_jitter * extent + 1e-4
+
+    def test_orbit_fallback_without_sparse_model(self, tmp_path) -> None:
+        from sphereforge.config import Stage07Config
+        from sphereforge.stages.stage07_occlusion.pipeline import _make_novel_cameras
+
+        cams = _make_novel_cameras(
+            Stage07Config(refine_cameras=12), tmp_path / "missing", np.zeros(3), 2.0
+        )
+        assert len(cams) == 12
+        radii = sorted({round(float(np.linalg.norm(_center(c["viewmat"]))), 3) for c in cams})
+        assert radii == [1.0, 2.0, 3.0]
+
+    def test_orbit_placement_can_be_forced(self, tmp_path) -> None:
+        from sphereforge.config import Stage07Config
+        from sphereforge.stages.stage07_occlusion.pipeline import _make_novel_cameras
+
+        mats, _centers = _rig_path()
+        _write_text_sparse_model(tmp_path / "sparse", mats)
+        config = Stage07Config(refine_cameras=12, novel_camera_placement="orbit")
+        cams = _make_novel_cameras(config, tmp_path / "sparse", np.zeros(3), 2.0)
+        radii = sorted({round(float(np.linalg.norm(_center(c["viewmat"]))), 3) for c in cams})
+        assert radii == [1.0, 2.0, 3.0]

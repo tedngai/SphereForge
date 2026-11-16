@@ -17,7 +17,10 @@ import numpy as np
 from sphereforge.common.io import read_ply, write_ply
 from sphereforge.logging_utils import log_task_completion
 from sphereforge.stages.stage07_occlusion.iterative_fill import fill_holes_iterative
-from sphereforge.stages.stage07_occlusion.novel_cameras import generate_novel_cameras
+from sphereforge.stages.stage07_occlusion.novel_cameras import (
+    generate_interior_cameras,
+    generate_novel_cameras,
+)
 
 if TYPE_CHECKING:
     from sphereforge.config import Stage07Config
@@ -37,7 +40,7 @@ def run_stage07(
     Orchestrates the full pipeline:
     1. Load optimized Gaussians from Stage 6 PLY.
     2. Compute scene bounding sphere (centre + radius).
-    3. Generate novel camera positions around the scene.
+    3. Generate novel cameras near the training camera path (orbit fallback).
     4. Iteratively fill holes using ShareGS + GS-Diff.
     5. Write refined PLY to the output directory.
 
@@ -86,15 +89,7 @@ def run_stage07(
     colmap_model = _load_colmap_model(colmap_dir)
 
     # ---- 4. Generate novel cameras ----
-    # Determine number of cameras from config
-    # refine_cameras=36 → n_directions=12, n_distances=3 → 36 cameras
-    n_directions, n_distances = _resolve_camera_layout(config.refine_cameras)
-    novel_cameras = generate_novel_cameras(
-        scene_center=scene_center,
-        scene_radius=scene_radius,
-        n_directions=n_directions,
-        n_distances=n_distances,
-    )
+    novel_cameras = _make_novel_cameras(config, colmap_dir, scene_center, scene_radius)
     logger.info("Generated %d novel cameras for occlusion recovery", len(novel_cameras))
 
     # ---- 5. Iterative hole fill ----
@@ -156,6 +151,64 @@ def run_stage07(
 
     logger.info("Stage 7 complete. Output: %s", output_ply)
     return output_ply
+
+
+def _make_novel_cameras(
+    config: Stage07Config,
+    colmap_dir: Path,
+    scene_center: np.ndarray,
+    scene_radius: float,
+) -> list[dict]:
+    """Place the Stage 7 novel cameras.
+
+    Interior placement puts cameras near the registered training cameras, so
+    they look at the captured surfaces from slightly new viewpoints and the
+    holes they find are genuine disocclusions. The orbit around the scene
+    centre is the fallback: its radius is about the wall distance, so for an
+    indoor capture most orbit cameras sit on or outside the walls, and on the
+    synthetic room the training-view guard had to drop 92% of what they added.
+
+    Args:
+        config: Stage 7 configuration.
+        colmap_dir: COLMAP sparse directory with the training cameras.
+        scene_center: Scene centre for the orbit fallback.
+        scene_radius: Scene radius for the orbit fallback; it also sets the
+            minimum interior offset when the capture barely moved.
+
+    Returns:
+        List of novel camera dicts.
+    """
+    if config.novel_camera_placement == "interior":
+        from sphereforge.stages.stage07_occlusion.training_view_guard import (
+            load_training_cameras,
+        )
+
+        try:
+            training_views = load_training_cameras(colmap_dir)
+        except Exception as exc:  # malformed model
+            logger.warning("Could not read training cameras from %s: %s", colmap_dir, exc)
+            training_views = []
+        if training_views:
+            return generate_interior_cameras(
+                [view["viewmat"] for view in training_views],
+                n_cameras=config.refine_cameras,
+                jitter_fraction=config.novel_camera_jitter,
+                min_offset=0.1 * scene_radius,
+            )
+        logger.warning(
+            "No training cameras under %s; falling back to orbit novel cameras, which "
+            "may sit outside the captured volume",
+            colmap_dir,
+        )
+
+    # refine_cameras=36 → n_directions=12, n_distances=3 → 36 cameras
+    n_directions, n_distances = _resolve_camera_layout(config.refine_cameras)
+    return generate_novel_cameras(
+        scene_center=scene_center,
+        scene_radius=scene_radius,
+        n_directions=n_directions,
+        n_distances=n_distances,
+    )
 
 
 def _compute_scene_bounds(gaussians: dict) -> tuple[np.ndarray, float]:
