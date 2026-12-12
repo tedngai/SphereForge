@@ -1337,3 +1337,53 @@ Next: the thin spots are a Stage 6 artefact (mean opacity 0.14, 25% of
 Gaussians outside the room), not a Stage 7 job. Testing Stage 7 needs a scene
 with real occlusions (a sparser path, or a camera path that never sees behind
 an object).
+
+---
+
+## 2026-12-11 Perspective footage
+
+### Config
+
+- 360: `configs/e2e_smoke.yaml` (data dir `data/e2e`)
+- perspective: `configs/e2e_smoke_persp.yaml` (data dir `data/e2e_persp`)
+
+Perspective needs `stage02.projection_layout: perspective` and a
+`perspective_fov` matching the source camera. `stage04.depth_repo_id` should
+name a metric checkpoint (e.g.
+`depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf`): relative
+checkpoints cannot supply an absolute scale, so the reconstruction stays in
+SfM units.
+
+Test clips come from `scripts/make_synthetic_perspective_video.py`, which
+writes a `.poses.json` sidecar with ground-truth camera positions. Use
+`--path-scale` (default 1.6) to give SfM enough baseline; the 360 generator's
+shorter path reconstructs badly from perspective views.
+
+### Guards that must stay in place
+
+| Guard | Failure it prevents |
+|---|---|
+| Stage 5 inverts the stored world-to-camera pose | Camera-space points placed by the wrong transform (0% inside room vs 97.7%) |
+| `fuse_multiview(..., positions_are_world=True)` | Points transformed twice, by an unrelated view's pose |
+| `_has_sparse_model` checks `points3D.bin`/`.txt` in `sparse/` and `sparse/*` | `--resume` overwrites an already-rescaled model |
+| Metric depth skips `align_depth_to_colmap` | Metric scale discarded by fitting to SfM units |
+| Perspective datasets skip automatic sky removal | First-frame p95 depth deletes the far walls (19,040 of 24,056 points) |
+| ERP-only depth backend swapped for perspective | Meaningless depth on perspective frames |
+
+### Measured
+
+| | 360 | perspective |
+|---|---|---|
+| Camera path error | not measured (rig views) | 12.8 cm on a 2.7 m path |
+| Residual metric scale | 1.0000 | 0.9837 |
+| PSNR @ iter 4000 | 30.67 | 24.78 |
+| Exported Gaussians | 240,761 | 30,774 |
+| Inside true room (+0.3 m) | 0.967 | 0.625 |
+
+### Known limits
+
+- pycolmap registers one of 24 perspective cameras at ~1443x the scene scale.
+  Stage 5 pruning removes its points; the registration is not filtered.
+- Monocular metric depth has a median error of 0.29 m (8.8%) against ray-cast
+  ground truth, which bounds perspective scene accuracy. The camera path is
+  much more accurate than the depth.
