@@ -21,16 +21,21 @@ def fuse_multiview(
     positions_list: list[np.ndarray],
     colors_list: list[np.ndarray],
     sparse_model: dict,
+    positions_are_world: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Fuse multi-view Gaussians into COLMAP world coordinates.
 
-    For each view the local positions are transformed to world coordinates
-    using the COLMAP extrinsics stored in *sparse_model*::
+    When *positions_are_world* is ``False`` each view's local positions are
+    transformed with the extrinsics of the image at the same *list index*::
 
         world_pos = R^T @ (local_pos - t)
 
-    where R is the rotation matrix derived from the image quaternion and
-    t is the translation vector.
+    That index-based lookup is only correct when the caller ordered its views
+    exactly as the sparse model's image ids are sorted, which nothing guarantees.
+    Stage 5 instead matches each frame to its pose by *name* and transforms
+    there, so it passes ``positions_are_world=True`` and this function only
+    clusters. Applying the transform twice placed points by a pose belonging to
+    an unrelated view.
 
     A KD-tree is then built over all world-space positions and points
     within *dedup_distance* are clustered.  Clustered positions and
@@ -38,11 +43,13 @@ def fuse_multiview(
     (confidence).
 
     Args:
-        positions_list: List of per-view position arrays, each (N_v, 3)
-            in camera-local coordinates.
+        positions_list: List of per-view position arrays, each (N_v, 3),
+            camera-local unless *positions_are_world* is set.
         colors_list: List of per-view colour arrays, each (N_v, 3) uint8.
         sparse_model: COLMAP sparse model dict with key ``"images"``
             mapping image_id → {qw, qx, qy, qz, tx, ty, tz, …}.
+        positions_are_world: Whether *positions_list* is already in world
+            coordinates, in which case no pose is applied.
 
     Returns:
         A tuple ``(fused_positions, fused_colors, confidence)`` where:
@@ -78,6 +85,12 @@ def fuse_multiview(
     for view_idx, (local_pos, local_col) in enumerate(
         zip(positions_list, colors_list, strict=False)
     ):
+        if positions_are_world:
+            all_positions.append(np.asarray(local_pos, dtype=np.float32))
+            all_colors.append(local_col.astype(np.float32))
+            all_view_ids.append(view_idx)
+            continue
+
         # Look up extrinsics — try to match by view index to image ID
         image_id = image_ids[view_idx] if view_idx < len(image_ids) else image_ids[0]
         img_data = images_dict[image_id]

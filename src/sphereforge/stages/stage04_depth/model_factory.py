@@ -106,6 +106,7 @@ def get_depth_estimator(model_name: str, **kwargs: Any) -> Any:
             model_size=_DA_V2_SIZE_ALIASES.get(size, "small"),
             device=kwargs.get("device", "auto"),
             cache_dir=kwargs.get("cache_dir"),
+            repo_id=kwargs.get("repo_id"),
             half=bool(kwargs.get("half", False)),
         )
 

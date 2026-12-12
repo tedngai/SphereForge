@@ -36,6 +36,10 @@ from sphereforge.stages.stage02_cubemap.panorama_rig import (
     compute_panorama_rig_assignment_masks,
     extract_panorama_rig_views,
 )
+from sphereforge.stages.stage02_cubemap.perspective import (
+    compute_perspective_intrinsics,
+    write_perspective_manifest,
+)
 from sphereforge.stages.stage02_cubemap.yaw_diversify import (
     apply_yaw_offset,
     extract_diversified_cubemaps,
@@ -203,6 +207,130 @@ def _process_single_frame(
     return image_entries
 
 
+def _warn_if_not_equirectangular(frame_path: Path, config: Stage02Config) -> None:
+    """Warn when a frame does not look like equirectangular input.
+
+    The cubemap and panorama-rig layouts reproject the frame as a panorama.
+    Given ordinary perspective footage that produces distorted views and a
+    reconstruction that quietly falls apart several stages later, so the
+    mismatch is called out here instead.
+
+    Equirectangular video is normally 2:1, so a frame far from that ratio is
+    suspicious. This is a warning rather than an error: cropped and padded
+    panoramas exist, and the true test is whether the reconstruction converges.
+
+    Args:
+        frame_path: Path to the first input frame.
+        config: Stage 2 configuration.
+    """
+    if config.projection_layout == "perspective":
+        return
+
+    image = read_image(frame_path)
+    height, width = image.shape[:2]
+    if height == 0:
+        return
+    ratio = width / height
+    if 1.7 <= ratio <= 2.3:
+        return
+
+    logger.warning(
+        "Frame %s is %dx%d (aspect %.2f), which is not the 2:1 of equirectangular "
+        "video, but projection_layout='%s' reprojects the input as a panorama. "
+        "If this is ordinary perspective footage, set "
+        "stage02.projection_layout: perspective instead.",
+        frame_path.name,
+        width,
+        height,
+        ratio,
+        config.projection_layout,
+    )
+
+
+def _run_perspective_stage02(
+    config: Stage02Config,
+    frame_paths: list[Path],
+    output_dir: Path,
+) -> Path:
+    """Write a COLMAP dataset that passes perspective frames through unchanged.
+
+    Ordinary camera footage is already rectilinear, so reprojecting it as if it
+    were equirectangular would distort every view. Each frame is copied as its
+    own pinhole image, all sharing one camera whose intrinsics come from the
+    configured field of view.
+
+    Args:
+        config: Stage 2 configuration (``projection_layout='perspective'``).
+        frame_paths: Input frame images.
+        output_dir: Stage 2 output directory.
+
+    Returns:
+        Path to *output_dir*.
+    """
+    images_dir = output_dir / "images"
+    masks_dir = output_dir / "masks"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    masks_dir.mkdir(parents=True, exist_ok=True)
+
+    first = read_image(frame_paths[0])
+    height, width = first.shape[:2]
+    intrinsics = compute_perspective_intrinsics(
+        width=width,
+        height=height,
+        fov_deg=None if config.perspective_focal_px is not None else config.perspective_fov,
+        focal_px=config.perspective_focal_px,
+    )
+
+    images_dict: dict[int, dict] = {}
+    for image_id, frame_path in enumerate(frame_paths, start=1):
+        image = read_image(frame_path)
+        if image.shape[:2] != (height, width):
+            raise ValueError(
+                f"Perspective frames must share one resolution; "
+                f"{frame_path.name} is {image.shape[1]}x{image.shape[0]}, "
+                f"expected {width}x{height}"
+            )
+        rel_name = frame_path.name
+        write_image(images_dir / rel_name, image)
+
+        if config.generate_masks:
+            yolo_masks = generate_yolo_masks([image], classes=config.mask_classes)
+            overexposure = generate_overexposure_masks(
+                [image], threshold=config.overexposure_threshold
+            )
+            mask = combine_masks(yolo_masks, overexposure)[0]
+        else:
+            mask = np.zeros(image.shape[:2], dtype=np.uint8)
+        write_image(masks_dir / rel_name, mask)
+
+        images_dict[image_id] = {
+            # Identity pose: Stage 3 re-estimates every pose during mapping.
+            "name": f"images/{rel_name}",
+            "qw": 1.0,
+            "qx": 0.0,
+            "qy": 0.0,
+            "qz": 0.0,
+            "tx": 0.0,
+            "ty": 0.0,
+            "tz": 0.0,
+            "camera_id": 1,
+            "point3D_ids": [],
+        }
+
+    write_cameras_txt(output_dir / "cameras.txt", {1: intrinsics})
+    write_images_txt(output_dir / "images.txt", images_dict)
+    write_perspective_manifest(
+        output_dir, intrinsics, [fp.name for fp in frame_paths]
+    )
+
+    logger.info(
+        "Stage 2 complete: %d perspective images, 1 camera, output at %s",
+        len(images_dict),
+        output_dir,
+    )
+    return output_dir
+
+
 def run_stage02(
     config: Stage02Config,
     frame_paths: list[Path],
@@ -246,6 +374,11 @@ def run_stage02(
     masks_dir = output_dir / "masks"
     images_dir.mkdir(parents=True, exist_ok=True)
     masks_dir.mkdir(parents=True, exist_ok=True)
+
+    if config.projection_layout == "perspective":
+        return _run_perspective_stage02(config, frame_paths, output_dir)
+
+    _warn_if_not_equirectangular(frame_paths[0], config)
 
     logger.info(
         "Starting Stage 2: %d frames, layout=%s, fov=%d, overlap=%d, "

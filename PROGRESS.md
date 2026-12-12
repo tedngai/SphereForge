@@ -13363,3 +13363,75 @@ activated opacity once. Full suite: 412 passed.
   runs used `HF_HUB_OFFLINE=1`).
 - Viewer rendering of the new final.ply (encoding checked numerically only).
 - Peak GPU memory for Stage 7 at the 400k Stage 6 cap.
+
+---
+
+## 2026-12-11 — Native perspective path (ordinary camera footage)
+
+The pipeline assumed equirectangular input end to end, so ordinary camera
+footage failed: Stage 2 reprojected perspective frames as panoramas, Stage 3
+recovered 277 points instead of ~1000, and Stage 5 emitted 0 Gaussians, which
+crashed Stage 6 with a numpy error that said nothing about the cause.
+
+### What was added
+
+- **Stage 2 `projection_layout: perspective`** — frames pass through
+  unreprojected, all sharing one PINHOLE camera whose intrinsics come from
+  `perspective_fov` (or `perspective_focal_px`). Writes a
+  `perspective_dataset.json` marker later stages read.
+- **Stage 5 pinhole unprojection** — `project_to_3d_pinhole` uses planar depth
+  and COLMAP camera coordinates, matching how `align_depth_median_ratio`
+  measures depth.
+- **Stage 4 perspective depth** — an ERP-only backend is swapped for
+  `depth_anything_v2` when the dataset is perspective. A metric checkpoint
+  (`depth_repo_id`) keeps its metres instead of being fitted to SfM units,
+  which is what makes the reconstruction rescalable into metres at all.
+- **Input validation** — a frame far from 2:1 under an ERP layout now warns and
+  names the config to change.
+
+### Three bugs found while wiring it up
+
+1. **Stage 5 applied the pose backwards.** COLMAP stores world-to-camera; Stage
+   5 applied it to camera-space points. Measured on the synthetic room:
+   uninverted put 0% of a frame's points inside the true room, inverted 97.7%.
+2. **`fuse_multiview` transformed the points a second time**, with a pose looked
+   up by *list index* against the sparse model's image ids — a lookup nothing
+   guarantees. Stage 5 now passes `positions_are_world=True`.
+3. **`--resume` missed binary models in `sparse/0`**, so Stage 3 silently
+   re-ran and overwrote an already-rescaled model, leaving it inconsistent
+   with the existing depth maps.
+
+Bugs 1 and 2 also affected the 360 path, where they were partly masked.
+
+### Measured
+
+| | 360 (synthetic_room) | perspective (synthetic_perspective) |
+|---|---|---|
+| Camera path error (mean) | not measured (rig views) | 12.8 cm on a 2.7 m path |
+| Residual metric scale | 1.0000 | 0.9837 |
+| PSNR @ iter 4000 | **30.67** (was 21.75) | 24.78 |
+| Stage 5 Gaussians | 41,736 | 22,736 |
+| Exported Gaussians | 240,761 (was 32,122) | 30,774 |
+| Inside true room (+0.3 m) | 0.967 | 0.625 |
+| Scene bbox vs room | [-2.83,-2.05,-2.83]..[2.74,1.63,2.74] | [-0.51,-2.98,-1.08]..[5.32,1.71,4.67] |
+
+Both are similarity-aligned to the synthetic ground truth before comparison;
+the 360 scene needs no rotation, the perspective one does because a plain SfM
+reconstruction has an arbitrary world frame.
+
+The 360 improvement comes from fixing the double transform: fusion kept 50,922
+of 93,740 points instead of collapsing them, and PSNR rose from 21.75 to 30.67.
+
+### Known limits
+
+- One of 24 perspective cameras is registered at ~1443x the scene scale by
+  pycolmap (90 observations). Stage 5 pruning removes its points, but the
+  registration itself is not filtered.
+- Scene accuracy for perspective footage is bounded by monocular metric depth:
+  measured median error 0.29 m (8.8% relative) against ray-cast ground truth.
+  The camera path is far more accurate than the depth.
+- Automatic sky removal is skipped for perspective datasets: it derived the
+  threshold from one frame's 95th-percentile depth and then measured every
+  fused point against the *first* camera, deleting 19,040 of 24,056 points
+  (the far walls) on an indoor walkthrough.
+- Tests: 455 passing (was 433), including 22 new ones for the perspective path.

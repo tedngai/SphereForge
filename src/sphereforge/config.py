@@ -23,9 +23,24 @@ class Stage01Config(BaseModel):
 class Stage02Config(BaseModel):
     """Stage 2: Equirect→Cubemap + COLMAP Prep."""
 
-    projection_layout: Literal["cubemap", "panorama_rig"] = Field(
+    projection_layout: Literal["cubemap", "panorama_rig", "perspective"] = Field(
         default="panorama_rig",
-        description="Perspective view layout used for SfM preprocessing",
+        description=(
+            "Perspective view layout used for SfM preprocessing. 'perspective' "
+            "treats the input as ordinary camera footage: frames pass through "
+            "unreprojected and each one is its own pinhole image."
+        ),
+    )
+    perspective_fov: float = Field(
+        default=75.0,
+        gt=0.0,
+        lt=180.0,
+        description="Horizontal field of view (degrees) of the source camera",
+    )
+    perspective_focal_px: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Explicit focal length in pixels; overrides perspective_fov when set",
     )
     n_faces: int = Field(default=6, description="Cubemap faces per frame")
     fov: int = Field(default=90, description="Degrees per cubemap face")
@@ -122,6 +137,16 @@ class Stage04Config(BaseModel):
         default="small",
         description="Perspective depth model size. 'small' (ViT-S) is Apache-2.0; "
         "'base'/'large' are CC-BY-NC-4.0 (non-commercial).",
+    )
+    depth_repo_id: str | None = Field(
+        default=None,
+        description=(
+            "Explicit HuggingFace repo for the perspective depth model. A repo id "
+            "containing 'Metric' (e.g. "
+            "'depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf') yields true "
+            "metric depth, which is what lets the SfM reconstruction be rescaled into "
+            "metres; relative checkpoints cannot supply an absolute scale."
+        ),
     )
     depth_device: str = Field(default="auto", description="'auto', 'cuda', 'cuda:1' or 'cpu'")
     depth_half: bool = Field(

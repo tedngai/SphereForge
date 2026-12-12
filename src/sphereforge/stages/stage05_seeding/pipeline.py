@@ -16,6 +16,10 @@ import numpy as np
 
 from sphereforge.common.colmap_helpers import quat_to_rotation_matrix
 from sphereforge.common.io import read_depth, read_image, write_ply
+from sphereforge.stages.stage02_cubemap.perspective import (
+    intrinsics_from_manifest,
+    load_perspective_manifest,
+)
 
 from .attribute_assignment import assign_initial_attributes
 from .confidence_filter import compute_depth_confidence
@@ -23,7 +27,7 @@ from .deduplication import deduplicate_gaussians
 from .edge_clipping import clip_grazing_angles
 from .fusion import fuse_multiview
 from .outlier_pruning import prune_outliers
-from .projection import project_to_3d
+from .projection import project_to_3d, project_to_3d_pinhole
 from .sky_removal import remove_sky
 from .sparse_pruning import prune_sparse_regions
 from .stride_assignment import assign_stride
@@ -53,21 +57,23 @@ def _frame_pano_pose(
     frame_path: Path,
     panorama_rig_manifest: dict | None,
 ) -> np.ndarray | None:
-    """Return the world-to-panorama 4x4 pose for an ERP frame, if known.
+    """Return the frame-to-world 4x4 pose for a frame, if known.
 
-    ``project_to_3d`` produces points in the *panorama's own* frame (the ERP
-    camera is the origin looking down -Z). To fuse frames into the COLMAP world
-    frame we need each panorama's pose. For panorama-rig datasets the pose is
-    recovered from the registered virtual cameras exactly as Stage 4 does it;
-    otherwise an image entry with the frame's own name is used.
+    ``project_to_3d`` and ``project_to_3d_pinhole`` both produce points in the
+    capturing frame's own coordinates, so Stage 5 needs the transform that takes
+    those points *into* the COLMAP world frame.
+
+    For panorama-rig datasets the pose is recovered from the registered virtual
+    cameras exactly as Stage 4 does it. Otherwise the frame is its own COLMAP
+    image, whose stored pose is world-to-camera, so it is inverted here.
 
     Args:
         sparse_model: Parsed COLMAP sparse model.
-        frame_path: Path to the ERP frame.
+        frame_path: Path to the frame image.
         panorama_rig_manifest: Stage 2 rig manifest, or ``None``.
 
     Returns:
-        A 4x4 world-to-panorama matrix, or ``None`` when the pose is unknown.
+        A 4x4 frame-to-world matrix, or ``None`` when the pose is unknown.
     """
     from sphereforge.stages.stage04_depth.depth_alignment import (
         _build_camera_pose,
@@ -88,7 +94,11 @@ def _frame_pano_pose(
 
     entry = _find_image_entry(images, frame_path.name)
     if entry is not None:
-        return _build_camera_pose(entry)
+        # COLMAP stores world-to-camera; Stage 5 applies this pose to
+        # camera-space points, so it has to be inverted. Measured on the
+        # synthetic room: applying it uninverted put 0% of a frame's points
+        # inside the true room, the inverted form put 97.7% inside.
+        return np.linalg.inv(_build_camera_pose(entry))
     return None
 
 
@@ -96,8 +106,16 @@ def _process_single_frame_stage05(
     frame_path: Path,
     depth_path: Path,
     config: Stage05Config,
+    intrinsics: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Process a single frame: confidence → stride → project to 3D.
+
+    Args:
+        frame_path: Path to the frame image.
+        depth_path: Path to the frame's depth map.
+        config: Stage 5 configuration.
+        intrinsics: PINHOLE camera dict. When given, the frame is unprojected
+            as a perspective image; otherwise it is unprojected as ERP.
 
     Returns:
         (positions, colors, per_point_depth)
@@ -126,7 +144,12 @@ def _process_single_frame_stage05(
         threshold=config.ncc_confidence_threshold,
     )
 
-    positions, colors = project_to_3d(image, depth_map, stride_map=stride_map)
+    if intrinsics is not None:
+        positions, colors = project_to_3d_pinhole(
+            image, depth_map, intrinsics, stride_map=stride_map
+        )
+    else:
+        positions, colors = project_to_3d(image, depth_map, stride_map=stride_map)
 
     h, w = depth_map.shape
     row_idx = np.arange(h)[:, None]
@@ -138,6 +161,14 @@ def _process_single_frame_stage05(
     per_point_depth = per_point_depth[valid_flat]
 
     return positions, colors, per_point_depth
+
+
+def _process_single_frame_stage05_worker(
+    args: tuple[Path, Path, Stage05Config, dict | None],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Picklable wrapper for ``_process_single_frame_stage05``."""
+    frame_path, depth_path, config, intrinsics = args
+    return _process_single_frame_stage05(frame_path, depth_path, config, intrinsics)
 
 
 def run_stage05(
@@ -196,6 +227,18 @@ def run_stage05(
     # ------------------------------------------------------------------
     # Step 1: Per-frame projection
     # ------------------------------------------------------------------
+    # A perspective dataset unprojects along pinhole rays with planar depth; an
+    # ERP dataset unprojects along spherical rays with radial depth.
+    perspective_manifest = load_perspective_manifest(cubemap_dir)
+    perspective_intrinsics = (
+        intrinsics_from_manifest(perspective_manifest) if perspective_manifest else None
+    )
+    if perspective_intrinsics is not None:
+        logger.info(
+            "Perspective dataset: unprojecting with pinhole intrinsics %s",
+            [round(float(p), 2) for p in perspective_intrinsics["params"]],
+        )
+
     all_positions: list[np.ndarray] = []
     all_colors: list[np.ndarray] = []
     all_depths: list[np.ndarray] = []  # per-point depth values
@@ -203,7 +246,7 @@ def run_stage05(
     if num_workers > 1:
         logger.info("Using %d parallel workers for projection", num_workers)
         args = [
-            (fp, dp, config)
+            (fp, dp, config, perspective_intrinsics)
             for fp, dp in zip(frame_paths, depth_paths, strict=True)
         ]
         with ProcessPoolExecutor(max_workers=num_workers) as executor:
@@ -211,7 +254,9 @@ def run_stage05(
     else:
         results = []
         for fp, dp in zip(frame_paths, depth_paths, strict=True):
-            results.append(_process_single_frame_stage05(fp, dp, config))
+            results.append(
+                _process_single_frame_stage05(fp, dp, config, perspective_intrinsics)
+            )
 
     for positions, colors, per_point_depth in results:
         all_positions.append(positions)
@@ -255,8 +300,10 @@ def run_stage05(
     # ------------------------------------------------------------------
     # Step 2: Multi-view fusion
     # ------------------------------------------------------------------
+    # Positions are already in world coordinates (Step 1b matched each frame to
+    # its pose by name), so fusion must not apply a pose of its own.
     fused_positions, fused_colors, fused_confidence = fuse_multiview(
-        world_positions, all_colors, sparse_model
+        world_positions, all_colors, sparse_model, positions_are_world=True
     )
 
     # ------------------------------------------------------------------
@@ -279,16 +326,35 @@ def run_stage05(
             pano_positions = deduped_positions
     else:
         pano_positions = deduped_positions
-    deduped_depth = np.linalg.norm(pano_positions, axis=1).astype(np.float32)
+
+    if perspective_intrinsics is not None:
+        # Perspective depth is planar (along the optical axis), so use z rather
+        # than the ray length; the sky threshold is expressed in the same units.
+        deduped_depth = np.maximum(pano_positions[:, 2], 0.0).astype(np.float32)
+    else:
+        deduped_depth = np.linalg.norm(pano_positions, axis=1).astype(np.float32)
 
     # ------------------------------------------------------------------
     # Step 4: Filtering
     # ------------------------------------------------------------------
     mask = np.ones(deduped_positions.shape[0], dtype=bool)
 
-    # 4a. Edge clipping (grazing angle) — evaluated in panorama space against
-    # the panorama origin, which is where the ERP rays actually originate.
-    if poses_found:
+    is_perspective = perspective_intrinsics is not None
+
+    # 4a. Edge clipping (grazing angle)
+    if is_perspective:
+        # Every frame is a real camera position, so test each point against all
+        # of them: a point seen head-on by any camera is not a grazing
+        # observation. Measuring all points from a single camera would discard
+        # surfaces that camera simply was not facing.
+        camera_origins = _extract_camera_origins(sparse_model)
+        if camera_origins.shape[0] > 0:
+            edge_mask = clip_grazing_angles(
+                deduped_positions, camera_origins, config.grazing_angle
+            )
+            mask &= edge_mask
+    elif poses_found:
+        # ERP rays all originate at the panorama origin.
         pano_origins = np.zeros((1, 3), dtype=np.float32)
         edge_mask = clip_grazing_angles(pano_positions, pano_origins, config.grazing_angle)
         mask &= edge_mask
@@ -302,10 +368,21 @@ def run_stage05(
 
     # 4b. Sky removal
     sky_thresh = config.sky_threshold
-    if sky_thresh == "auto" and scene_params.get("sky_depth") is not None:
-        sky_thresh = scene_params["sky_depth"]
-    sky_mask = remove_sky(pano_positions, deduped_depth, sky_thresh)
-    mask &= sky_mask
+    if is_perspective and sky_thresh == "auto":
+        # "auto" derives the threshold from one frame's 95th-percentile depth
+        # and then measures every fused point against the *first* camera's
+        # frame. For a camera moving through a scene that has no global
+        # meaning: on an indoor walkthrough it deleted 19,040 of 24,056 points,
+        # i.e. the far walls. Only an explicit numeric threshold is applied.
+        logger.info(
+            "Perspective dataset: skipping automatic sky removal "
+            "(set stage05.sky_threshold to a depth in metres to enable it)"
+        )
+    else:
+        if sky_thresh == "auto" and scene_params.get("sky_depth") is not None:
+            sky_thresh = scene_params["sky_depth"]
+        sky_mask = remove_sky(pano_positions, deduped_depth, sky_thresh)
+        mask &= sky_mask
 
     # 4c. Outlier pruning
     if config.outlier_pruning > 0:
@@ -422,11 +499,3 @@ def _extract_camera_origins(sparse_model: dict) -> np.ndarray:
         origins.append(cam_center.astype(np.float32))
 
     return np.stack(origins, axis=0) if origins else np.empty((0, 3), dtype=np.float32)
-
-
-def _process_single_frame_stage05_worker(
-    args: tuple[Path, Path, Stage05Config],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Picklable wrapper for ``_process_single_frame_stage05``."""
-    frame_path, depth_path, config = args
-    return _process_single_frame_stage05(frame_path, depth_path, config)

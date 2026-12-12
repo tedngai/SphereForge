@@ -62,6 +62,46 @@ def _write_stage04_diagnostics(
     return diagnostics_path
 
 
+#: Depth backends that expect equirectangular input. Feeding them a perspective
+#: frame produces meaningless depth, because they either reproject the frame as
+#: a panorama or interpret ERP pixel rows as latitude.
+_ERP_ONLY_DEPTH_MODELS = frozenset({"dap", "panda", "rpg360", "da360"})
+
+#: Perspective-capable fallback used when an ERP backend meets perspective input.
+_PERSPECTIVE_FALLBACK_MODEL = "depth_anything_v2"
+
+
+def _resolve_depth_model(config: Stage04Config, cubemap_dir: Path) -> str:
+    """Return the depth backend to use for this dataset's projection.
+
+    An ERP-native backend fed ordinary camera footage silently produces
+    garbage depth, so the projection mismatch is corrected here rather than
+    being discovered as bad geometry several stages later.
+
+    Args:
+        config: Stage 4 configuration.
+        cubemap_dir: Stage 2 dataset directory, inspected for the perspective
+            dataset marker.
+
+    Returns:
+        The configured model, or the perspective fallback when the dataset is
+        perspective and the configured model only understands ERP.
+    """
+    from sphereforge.stages.stage02_cubemap.perspective import load_perspective_manifest
+
+    if load_perspective_manifest(cubemap_dir) is None:
+        return config.depth_model
+    if config.depth_model not in _ERP_ONLY_DEPTH_MODELS:
+        return config.depth_model
+    logger.warning(
+        "Dataset is perspective but depth_model='%s' expects equirectangular "
+        "input; using '%s' instead",
+        config.depth_model,
+        _PERSPECTIVE_FALLBACK_MODEL,
+    )
+    return _PERSPECTIVE_FALLBACK_MODEL
+
+
 def _estimator_kwargs(config: Stage04Config) -> dict:
     """Translate Stage04Config into depth-estimator constructor kwargs."""
     kwargs: dict = {
@@ -69,6 +109,8 @@ def _estimator_kwargs(config: Stage04Config) -> dict:
         "model_size": config.depth_model_size,
         "half": config.depth_half,
     }
+    if config.depth_repo_id:
+        kwargs["repo_id"] = config.depth_repo_id
     if config.depth_model in ("dap", "panda"):
         kwargs.update(
             {
@@ -143,25 +185,43 @@ def _process_single_frame_stage04(
     )
 
     image_name_for_model = frame_path.name
-    try:
-        aligned_depth, scale, shift = align_depth_to_colmap(
-            depth_map=raw_depth,
-            sparse_model=sparse_model,
-            image_name=image_name_for_model,
-            rpg360_anchor=rpg360_anchor if frame_idx == 0 else None,
-            colmap_dataset_dir=cubemap_dir,
-        )
-        alignment_succeeded = True
-    except (ValueError, FileNotFoundError) as exc:
-        logger.warning(
-            "COLMAP alignment failed for '%s': %s. Using unaligned depth.",
-            frame_name,
-            exc,
-        )
+    # ``is True`` rather than truthiness: an estimator that does not declare the
+    # attribute (or exposes a mock/non-bool stand-in) must not accidentally skip
+    # alignment, because skipping silently discards the SfM scale fit.
+    is_metric = getattr(depth_estimator, "outputs_metric_depth", False) is True
+    if is_metric:
+        # Metric depth is already in metres. Fitting it to the sparse model
+        # would overwrite the only absolute scale available and leave the
+        # reconstruction in SfM's arbitrary units, so the fit is skipped and
+        # the metric maps are written unchanged.
         aligned_depth = raw_depth.astype(np.float32)
         scale = 1.0
         shift = 0.0
-        alignment_succeeded = False
+        alignment_succeeded = True
+        logger.info(
+            "Frame '%s': metric depth backend; keeping metres (no COLMAP rescale)",
+            frame_name,
+        )
+    else:
+        try:
+            aligned_depth, scale, shift = align_depth_to_colmap(
+                depth_map=raw_depth,
+                sparse_model=sparse_model,
+                image_name=image_name_for_model,
+                rpg360_anchor=rpg360_anchor if frame_idx == 0 else None,
+                colmap_dataset_dir=cubemap_dir,
+            )
+            alignment_succeeded = True
+        except (ValueError, FileNotFoundError) as exc:
+            logger.warning(
+                "COLMAP alignment failed for '%s': %s. Using unaligned depth.",
+                frame_name,
+                exc,
+            )
+            aligned_depth = raw_depth.astype(np.float32)
+            scale = 1.0
+            shift = 0.0
+            alignment_succeeded = False
 
     depth_path = output_dir / f"{frame_path.stem}_depth.npy"
     write_depth(depth_path, aligned_depth)
@@ -230,6 +290,13 @@ def run_stage04(
         len(frame_paths),
         num_workers,
     )
+
+    # Correct an ERP-only backend before any estimator is built, so every
+    # frame in this run uses a model that understands the input projection.
+    resolved_model = _resolve_depth_model(config, cubemap_dir)
+    if resolved_model != config.depth_model:
+        config = config.model_copy(update={"depth_model": resolved_model})
+        logger.info("Stage 4 depth model resolved to '%s'", resolved_model)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     stub_depth_backend = is_stub_depth_model(config.depth_model)

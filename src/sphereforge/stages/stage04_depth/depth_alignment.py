@@ -17,6 +17,9 @@ import numpy as np
 from sphereforge.common.colmap_helpers import quat_to_rotation_matrix
 from sphereforge.common.depth_utils import align_depth_median_ratio
 from sphereforge.stages.stage02_cubemap.cubemap import _make_rotation_matrix
+from sphereforge.stages.stage02_cubemap.perspective import (
+    load_perspective_manifest as _load_perspective_manifest,
+)
 
 logger = logging.getLogger("sphereforge.stage04.depth_alignment")
 
@@ -332,8 +335,10 @@ def estimate_reconstruction_scale(
         ``None`` when there is not enough evidence to estimate it.
     """
     panorama_rig_manifest = _load_panorama_rig_manifest(colmap_dataset_dir)
+    perspective_manifest = _load_perspective_manifest(colmap_dataset_dir)
     images = sparse_model.get("images", {})
     points3d = sparse_model.get("points3D", {})
+    cameras = sparse_model.get("cameras", {})
     if not images or not points3d:
         return None
 
@@ -362,11 +367,42 @@ def estimate_reconstruction_scale(
         points_hom = np.hstack(
             [sparse_points.astype(np.float64), np.ones((sparse_points.shape[0], 1))]
         )
-        points_pano = (pose.astype(np.float64) @ points_hom.T).T[:, :3]
-        metric_range = np.linalg.norm(points_pano, axis=1)
+        points_cam = (pose.astype(np.float64) @ points_hom.T).T[:, :3]
 
         h, w = depth_map.shape
-        directions = points_pano / np.maximum(metric_range[:, None], 1e-12)
+
+        if perspective_manifest is not None:
+            # Pinhole projection with planar depth, matching how the
+            # perspective depth backend and Stage 5 unprojection measure.
+            entry = entries[0]
+            camera_entry = cameras.get(entry.get("camera_id"))
+            if camera_entry is None:
+                continue
+            try:
+                intr = _get_intrinsics_from_camera(camera_entry, w, h)
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            z_cam = points_cam[:, 2]
+            front = z_cam > 1e-8
+            if not np.any(front):
+                continue
+            u_img = intr["fx"] * points_cam[front, 0] / z_cam[front] + intr["cx"]
+            v_img = intr["fy"] * points_cam[front, 1] / z_cam[front] + intr["cy"]
+            inside = (u_img >= 0) & (u_img < w) & (v_img >= 0) & (v_img < h)
+            if not np.any(inside):
+                continue
+            u_idx = np.clip(np.round(u_img[inside]).astype(int), 0, w - 1)
+            v_idx = np.clip(np.round(v_img[inside]).astype(int), 0, h - 1)
+            mono = depth_map[v_idx, u_idx].astype(np.float64)
+            metric_range = z_cam[front][inside]
+            ok = (mono > 1e-6) & np.isfinite(mono) & np.isfinite(metric_range)
+            if not np.any(ok):
+                continue
+            ratios.append(float(np.median(mono[ok] / metric_range[ok])))
+            continue
+
+        metric_range = np.linalg.norm(points_cam, axis=1)
+        directions = points_cam / np.maximum(metric_range[:, None], 1e-12)
         u_img, v_img = _direction_to_erp_uv(directions, w, h)
         u_idx = np.mod(np.round(u_img).astype(int), w)
         v_idx = np.clip(np.round(v_img).astype(int), 0, h - 1)

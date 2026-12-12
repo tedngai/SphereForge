@@ -171,7 +171,7 @@ def process(
         elif s == 3:
             cubemap_dir = data_dir / "cubemaps"
             colmap_output = data_dir / "colmap"
-            if resume and (colmap_output / "sparse" / "cameras.txt").exists():
+            if resume and _has_sparse_model(colmap_output / "sparse"):
                 logger.info("Resuming: Stage 3 output found, skipping")
                 from sphereforge.stages.stage03_sfm.model_reader import read_sparse_model
                 sparse_model = read_sparse_model(colmap_output / "sparse")
@@ -615,6 +615,30 @@ def _has_depth_maps(depth_dir: Path) -> bool:
     if not depth_dir.is_dir():
         return False
     return any(depth_dir.glob("*_depth.npy"))
+
+
+def _has_sparse_model(sparse_dir: Path) -> bool:
+    """Check whether *sparse_dir* holds a readable COLMAP reconstruction.
+
+    The mapper writes the model either directly into ``sparse/`` or into a
+    numbered subdirectory such as ``sparse/0``, and in binary or text form. A
+    resume check that only looks for ``sparse/cameras.txt`` misses the binary
+    ``sparse/0`` layout, so Stage 3 silently re-runs and overwrites an already
+    metric-rescaled model, leaving it inconsistent with the existing depth maps.
+
+    Args:
+        sparse_dir: Stage 3 sparse output directory.
+
+    Returns:
+        True when a reconstruction is present in either layout or format.
+    """
+    if not sparse_dir.is_dir():
+        return False
+    candidates = [sparse_dir, *sorted(p for p in sparse_dir.iterdir() if p.is_dir())]
+    for candidate in candidates:
+        if (candidate / "points3D.bin").exists() or (candidate / "points3D.txt").exists():
+            return True
+    return False
 
 
 if __name__ == "__main__":
