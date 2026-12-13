@@ -423,3 +423,58 @@ class TestMetricDepthSkipsAlignment:
             stage04.align_depth_to_colmap = original
 
         assert seen["n"] == 1
+
+class TestStage03UsesStage2Intrinsics:
+    """SfM must use Stage 2's calibrated camera, not guess one per image."""
+
+    def test_reads_camera_from_manifest(self, tmp_path) -> None:
+        """The manifest's PINHOLE intrinsics are returned for the extractor."""
+        from sphereforge.stages.stage02_cubemap.perspective import (
+            compute_perspective_intrinsics,
+            write_perspective_manifest,
+        )
+        from sphereforge.stages.stage03_sfm.pipeline import _load_perspective_camera
+
+        intr = compute_perspective_intrinsics(640, 480, fov_deg=90.0)
+        write_perspective_manifest(tmp_path, intr, ["a.png"])
+
+        camera = _load_perspective_camera(tmp_path)
+
+        assert camera is not None
+        assert camera["model"] == "PINHOLE"
+        assert camera["params"] == pytest.approx(intr["params"])
+
+    def test_finds_manifest_from_image_subdirectory(self, tmp_path) -> None:
+        """Stage 3 is handed the images dir, which sits inside the Stage 2 dir."""
+        from sphereforge.stages.stage02_cubemap.perspective import (
+            compute_perspective_intrinsics,
+            write_perspective_manifest,
+        )
+        from sphereforge.stages.stage03_sfm.pipeline import _load_perspective_camera
+
+        intr = compute_perspective_intrinsics(640, 480, fov_deg=90.0)
+        write_perspective_manifest(tmp_path, intr, ["a.png"])
+        images = tmp_path / "images"
+        images.mkdir()
+
+        camera = _load_perspective_camera(images)
+
+        assert camera is not None
+        assert camera["model"] == "PINHOLE"
+
+    def test_returns_none_for_panorama_rig(self, tmp_path) -> None:
+        """A 360 dataset keeps pycolmap's own camera handling."""
+        from sphereforge.stages.stage03_sfm.pipeline import _load_perspective_camera
+
+        assert _load_perspective_camera(tmp_path) is None
+
+    def test_returns_none_for_unusable_camera_block(self, tmp_path) -> None:
+        """A manifest without usable params falls back rather than crashing."""
+        from sphereforge.stages.stage03_sfm.pipeline import _load_perspective_camera
+
+        (tmp_path / "perspective_dataset.json").write_text(
+            json.dumps({"projection_layout": "perspective", "camera": {}}),
+            encoding="utf-8",
+        )
+
+        assert _load_perspective_camera(tmp_path) is None

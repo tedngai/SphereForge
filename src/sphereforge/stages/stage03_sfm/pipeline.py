@@ -432,6 +432,44 @@ def _effective_matcher_type(
     return matcher_type
 
 
+def _load_perspective_camera(image_dir: Path) -> dict | None:
+    """Return the known PINHOLE camera for a perspective dataset, if any.
+
+    Stage 2 writes ``perspective_dataset.json`` next to the images for native
+    perspective footage, and it records the exact intrinsics used to produce
+    them. Feeding those to the feature extractor keeps the whole sequence on a
+    single calibrated camera.
+
+    Args:
+        image_dir: Directory holding the Stage 2 images.
+
+    Returns:
+        A dict with ``model`` and ``params``, or ``None`` when this is not a
+        perspective dataset or the manifest is unusable.
+    """
+    from sphereforge.stages.stage02_cubemap.perspective import (
+        intrinsics_from_manifest,
+        load_perspective_manifest,
+    )
+
+    # The manifest sits in the Stage 2 output dir; images may be in a
+    # subdirectory of it, so check both the image dir and its parent.
+    for candidate in (Path(image_dir), Path(image_dir).parent):
+        manifest = load_perspective_manifest(candidate)
+        if manifest is None:
+            continue
+        camera = intrinsics_from_manifest(manifest)
+        if camera is None:
+            logger.warning(
+                "Perspective manifest in %s has no usable camera block; "
+                "falling back to guessed intrinsics",
+                candidate,
+            )
+            return None
+        return {"model": camera["model"], "params": camera["params"]}
+    return None
+
+
 def _run_pycolmap_reconstruction(
     *,
     image_dir: Path,
@@ -484,6 +522,27 @@ def _run_pycolmap_reconstruction(
     )
 
     reader_options = pycolmap.ImageReaderOptions()
+    # A perspective dataset carries known intrinsics from Stage 2. Without them
+    # the reader guesses a SIMPLE_RADIAL camera per image, which both invents a
+    # focal length and gives every frame its own camera, so no shared geometry
+    # can be estimated between them.
+    perspective_camera = _load_perspective_camera(image_dir)
+    camera_mode = pycolmap.CameraMode.AUTO
+    if perspective_camera is not None:
+        reader_options.camera_model = perspective_camera["model"]
+        # pycolmap expects a comma-separated string here, not a sequence.
+        reader_options.camera_params = ",".join(
+            repr(float(p)) for p in perspective_camera["params"]
+        )
+        # One camera for the whole sequence: every frame came from the same
+        # physical camera at the same resolution. SINGLE forces that; AUTO
+        # would create a separate camera per image.
+        camera_mode = pycolmap.CameraMode.SINGLE
+        logger.info(
+            "Using Stage 2 perspective intrinsics: model=%s params=%s",
+            perspective_camera["model"],
+            perspective_camera["params"],
+        )
     # Large 360-derived views otherwise get downscaled, losing the fine
     # texture that SIFT needs to link rig cameras to each other.
     extraction_options = pycolmap.FeatureExtractionOptions()
@@ -495,6 +554,7 @@ def _run_pycolmap_reconstruction(
         database_path=database_path,
         image_path=image_dir,
         image_names=list(image_names or []),
+        camera_mode=camera_mode,
         reader_options=reader_options,
         extraction_options=extraction_options,
     )

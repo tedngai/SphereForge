@@ -1,0 +1,105 @@
+# SphereForge on real 360 footage.
+#
+# Source: `anitkabir_360_walkthrough_2x1.mp4` (already in data/raw), a 2:1
+# equirectangular walkthrough, 3500x1750, 25 fps, 2 min 11 s, real camera
+# motion. Converted from the original .webm to a 2:1 equirectangular MP4.
+#
+# This exercises the 360 path: panorama-rig Stage 2, rig-aware pycolmap Stage 3,
+# the ERP depth backend, and ERP distortion terms in Stage 6.
+#
+# Stage 1 is thinned to 2 fps. At 25 fps the source has 3286 frames; 2 fps
+# still gives ~260 frames over the walk, which is more than enough for the rig
+# reconstruction and keeps Stage 3's exhaustive matching tractable.
+
+data_dir: data/real_360
+log_level: INFO
+num_workers: 1
+
+stage01:
+  input_fps: 2
+  chunk_size: 2
+  min_luminance: 5.0
+  max_luminance: 250.0
+
+stage02:
+  projection_layout: panorama_rig
+  rig_yaw_steps: 4
+  rig_pitch_angles: [-35.0, 0.0, 35.0]
+  fov: 90
+  overlap: 15
+  crop_resolution: 384
+  generate_masks: false
+
+stage03:
+  feature_type: sift
+  matcher_type: exhaustive
+  refine_intrinsics: false
+  dense_reconstruction: false
+  min_registration_fraction: 0.5
+  panorama_temporal_window: 2
+  panorama_use_pycolmap_rig: true
+
+stage04:
+  depth_model: dap
+  depth_model_size: small
+  depth_device: cuda
+  scale_alignment: median_ratio
+  sky_threshold: auto
+  depth_min: auto
+  depth_max: auto
+  dap_yaw_steps: 8
+  dap_pitches: [-90.0, -45.0, 0.0, 45.0, 90.0]
+  dap_view_fov: 90.0
+  dap_view_res: 448
+
+stage05:
+  stride: 8
+  stride_low_confidence: 16
+  grazing_angle: 75
+  outlier_pruning: 0.3
+  sparse_pruning: 0.3
+  sky_threshold: auto
+  dedup_distance: auto
+  ncc_confidence_threshold: 0.4
+  cross_validate_depth: false
+
+stage06:
+  iterations: 8000
+  densify_until_iter: 4000
+  densify_every: 300
+  prune_every: 700
+  sh_degree: 1
+  densification: igs_plus
+  erp_distortion_weights: true
+  erp_scale_flattening_loss: 0.005
+  erp_omnidirectional_neighbors: false
+  depth_reg_weight: 0.1
+  d_normal_weight: 0.02
+  use_intersection_depth: true
+  checkpoint_every: 1500
+  max_gaussians: 400000
+  opacity_reset_every: 1000
+
+stage07:
+  refine_backend: sharegs_gsdiff
+  refine_cameras: 12
+  refine_hole_threshold: 0.05
+  sharegs_enabled: true
+  sharegs_homogenization: true
+  sharegs_patch_reuse: true
+  sharegs_optimize_iters: 200
+  sharegs_patch_reuse_max_new: 2000
+  max_gaussians: 460000
+  refine_rounds: 1
+  gsdiff_distill_iters: 30
+  gsdiff_backend: sd
+  gsdiff_strict_backend: false
+
+stage08:
+  min_opacity: 0.01
+  max_scale: auto
+  rap_final_pass: true
+  compact_box_culling: true
+  compact_box_sigma: 3.0
+  export_format: ["ply", "html"]
+  extract_mesh: false
