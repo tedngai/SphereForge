@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SphereForge | Video validation</title>
+<style>
+:root { color-scheme:dark; --line:#374449; --dim:#b0bdbf; --accent:#90e1c1 }
+* { box-sizing:border-box }
+body { background:#101618; color:#eff4f2; margin:0 auto; max-width:1440px;
+       padding:32px 4%; font:15px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+h1 { font-size:clamp(24px,3vw,38px); font-weight:550; letter-spacing:-.04em; margin:4px 0 0 }
+header,figcaption,.controls { display:flex; gap:16px; justify-content:space-between;
+                               align-items:center; flex-wrap:wrap }
+small { text-transform:uppercase; letter-spacing:.14em; color:var(--accent); font-weight:650 }
+strong { font-size:22px; font-weight:550 }
+p, label, figcaption { color:var(--dim) }
+header { border-bottom:1px solid var(--line); padding-bottom:18px }
+.controls { justify-content:flex-start; margin:20px 0 }
+select,button { background:#1b262a; border:1px solid var(--line); color:#fff; font:inherit;
+                padding:7px 11px; border-radius:5px; cursor:pointer }
+select { margin-left:6px }
+button:hover, select:hover { border-color:var(--accent) }
+section { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px }
+figure { margin:0; min-width:0 }
+figure div { overflow:hidden; background:#080e10; border-radius:4px }
+img { display:block; width:200% }
+figure:not(:first-child) img { transform:translateX(-50%) }
+figcaption { margin:8px 0 12px; overflow-wrap:anywhere; gap:4px }
+#frames { display:flex; flex-wrap:wrap; gap:6px; margin:14px 0 18px }
+#frames button { flex:1; font-size:14px; min-width:76px }
+#frames button[aria-pressed=true] { border-color:var(--accent); background:#254138 }
+span { display:block }
+.up { color:var(--accent) }
+.down { color:#ffb395 }
+footer { border-top:1px solid var(--line); margin-top:24px; font-size:14px }
+@media(max-width:760px) { section { grid-template-columns:1fr } body { padding:20px } }
+</style>
+<header>
+  <div><small>SphereForge &nbsp; / &nbsp; V3</small><h1>Video validation</h1></div>
+  <div><small>Mean PSNR</small><br><strong id="mean"></strong></div>
+  <div><small>Mean SSIM</small><br><strong id="structure"></strong></div>
+</header>
+<div class="controls">
+  <label>Baseline<select id="base"></select></label>
+  <label>Compare<select id="candidate"></select></label>
+  <label>Camera<select id="camera"></select></label>
+  <button id="lowest">Weakest frame</button>
+  <button id="worst">Largest loss</button>
+  <button id="best">Largest gain</button>
+</div>
+<section id="panels" aria-live="polite"></section>
+<p id="summary"></p>
+<div id="frames" aria-label="Choose a source frame"></div>
+<footer>
+<p>Each button shows the zero-based source frame and the change in mean PSNR across
+all cameras, in dB. Higher is better. The gain and loss buttons select individual camera
+views. Use the left and right arrow keys to move through frames.</p>
+<p id="method"></p>
+</footer>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const report = JSON.parse(el("report").textContent);
+const runs = Object.keys(report.runs);
+const frames = report.pairs.map(p => p.source_index);
+const sensor = v => v.name.split("/")[0];
+const sensors = [...new Set(report.runs[runs[0]].views.map(sensor))];
+const delta = d => (d >= 0 ? "+" : "") + d.toFixed(2);
+const db = v => v.toFixed(2) + " dB";
+let frame = frames[0];
+const active = () => [el("base").value, el("candidate").value].map(k => report.runs[k]);
+function show() {
+  const [a,b] = active();
+  const key = "source_" + frame + ".png";
+  const i = a.views.findIndex(v => v.frame === key && sensor(v) === el("camera").value);
+  el("mean").textContent = db(a.mean_psnr_db) + "  /  " + db(b.mean_psnr_db);
+  el("structure").textContent = [a,b].map(x => x.mean_ssim?.toFixed(4) ?? "-").join("  /  ");
+  el("panels").replaceChildren();
+  for (const role of ["source","base","candidate"]) {
+    const run = el(role === "source" ? "base" : role).value;
+    const row = report.runs[run].views[i];
+    const fig = document.createElement("figure");
+    const crop = document.createElement("div");
+    const image = document.createElement("img");
+    image.src = "./" + encodeURIComponent(run) + "/" + encodeURIComponent(row.comparison);
+    image.alt = (role === "source" ? "Source" : run) + " at " + row.name;
+    crop.append(image);
+    const caption = document.createElement("figcaption");
+    const score = document.createElement("span");
+    score.textContent = role === "source" ? "Frame " + frame : db(row.psnr_db)
+      + (row.ssim == null ? "" : "  /  " + row.ssim.toFixed(3) + " SSIM");
+    caption.append(role === "source" ? "Video reference" : run, score);
+    fig.append(crop, caption);
+    el("panels").append(fig);
+  }
+  el("summary").textContent = "Selected camera  " + delta(b.views[i].psnr_db - a.views[i].psnr_db)
+    + " dB    /    Panorama  " + db(a.by_frame_db[key]) + " to " + db(b.by_frame_db[key]);
+  for (const [j,btn] of Array.from(el("frames").children).entries()) {
+    const name = "source_" + frames[j] + ".png";
+    const d = b.by_frame_db[name] - a.by_frame_db[name];
+    btn.lastChild.textContent = delta(d);
+    btn.lastChild.className = d >= 0 ? "up" : "down";
+    btn.setAttribute("aria-pressed", String(frame === frames[j]));
+  }
+}
+function extreme(direction) {
+  const [a,b] = active();
+  const diffs = b.views.map((v,i) => direction * (v.psnr_db - a.views[i].psnr_db));
+  const i = diffs.reduce((best,d,j) => d > diffs[best] ? j : best, 0);
+  const row = a.views[i];
+  el("camera").value = sensor(row);
+  frame = frames.find(n => "source_" + n + ".png" === row.frame);
+  show();
+}
+for (const id of ["base","candidate","camera"]) {
+  for (const key of (id === "camera" ? sensors : runs)) el(id).add(new Option(key,key));
+  el(id).onchange = show;
+}
+const comparisonId = k => report.runs[k].calibration_run_id ?? report.runs[k].parent_run_id;
+const children = runs.filter(k => runs.some(b => report.runs[b].run_id === comparisonId(k)));
+el("candidate").value = children.length
+  ? children.reduce((a,b) => report.runs[b].mean_psnr_db > report.runs[a].mean_psnr_db ? b : a)
+  : runs[runs.length-1];
+const parentId = comparisonId(el("candidate").value);
+if (parentId) el("base").value = runs.find(k => report.runs[k].run_id === parentId) ?? runs[0];
+for (const n of frames) {
+  const btn = document.createElement("button");
+  btn.append(String(n),document.createElement("span"));
+  btn.onclick = () => { frame = n; show(); };
+  el("frames").append(btn);
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT" || !["ArrowLeft","ArrowRight"].includes(e.key)) return;
+  const next = frames.indexOf(frame) + (e.key === "ArrowLeft" ? -1 : 1);
+  frame = frames[(next + frames.length) % frames.length];
+  show();
+});
+el("method").textContent = (report.projection_width ? report.projection_width
+  + " px per view. " : "") + report.method
+  + " SSIM measures structural similarity. A value of 1 indicates an exact match.";
+el("lowest").onclick = () => {
+  const run = active()[1];
+  const score = n => run.by_frame_db["source_" + n + ".png"];
+  frame = frames.reduce((a,b) => score(a) <= score(b) ? a : b);
+  const group = run.views.filter(v => v.frame === "source_" + frame + ".png");
+  el("camera").value = sensor(group.reduce((a,b) => a.psnr_db <= b.psnr_db ? a : b));
+  show();
+};
+el("worst").onclick = () => extreme(-1);
+el("best").onclick = () => extreme(1);
+show();
+</script>
+</html>

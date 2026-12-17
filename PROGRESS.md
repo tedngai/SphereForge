@@ -11971,6 +11971,293 @@ This file is the automatic log of completed tasks. It is checked against TASKS.m
   - (none)
 - **Implementation notes:** Stage 3 SfM pipeline completed
 
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.347538+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_correct_call_order0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_correct_call_order0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.404716+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_dense_skipped_when_disabl0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_dense_skipped_when_disabl0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.487988+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_feature_type_propagated0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_feature_type_propagated0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.545085+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_refine_intrinsics_propaga0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_refine_intrinsics_propaga0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.601449+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_vocab_tree_path_from_data0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_vocab_tree_path_from_data0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.637927+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_output_directory_structur0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_output_directory_structur0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.691464+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_registration_diagnostics_0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_registration_diagnostics_0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.857842+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_uses_per_fol0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_uses_per_fol0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:19.958664+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_can_skip_exp0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_can_skip_exp0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.034221+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac0\output_cfg_off\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac0\output_cfg_off\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.087967+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac0\output_env_off\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac0\output_env_off\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.171381+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac1\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac1\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.288102+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac2\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_panorama_rig_pycolmap_bac2\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.358265+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_pycolmap_backend_falls_ba0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_pycolmap_backend_falls_ba0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T3.6] Task Completed
+- **Completed:** 2026-12-13T14:28:20.421380+00:00
+- **Files created:**
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_uses_cli_when_available0\output\database.db`
+  - `C:\Users\tatch\data\SphereForge\pytest-of-tatch\pytest-9\test_uses_cli_when_available0\output\sparse`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 3 SfM pipeline completed
+
+
+### [T4.6] Task Completed
+- **Completed:** 2026-12-13T14:36:39.523540+00:00
+- **Files created:**
+  - `data\real_corridor\depth\frame_000001_depth.npy`
+  - `data\real_corridor\depth\frame_000002_depth.npy`
+  - `data\real_corridor\depth\frame_000003_depth.npy`
+  - `data\real_corridor\depth\frame_000004_depth.npy`
+  - `data\real_corridor\depth\frame_000005_depth.npy`
+  - `data\real_corridor\depth\frame_000006_depth.npy`
+  - `data\real_corridor\depth\frame_000007_depth.npy`
+  - `data\real_corridor\depth\frame_000008_depth.npy`
+  - `data\real_corridor\depth\frame_000009_depth.npy`
+  - `data\real_corridor\depth\frame_000010_depth.npy`
+  - `data\real_corridor\depth\frame_000011_depth.npy`
+  - `data\real_corridor\depth\frame_000012_depth.npy`
+  - `data\real_corridor\depth\frame_000013_depth.npy`
+  - `data\real_corridor\depth\frame_000014_depth.npy`
+  - `data\real_corridor\depth\frame_000015_depth.npy`
+  - `data\real_corridor\depth\frame_000016_depth.npy`
+  - `data\real_corridor\depth\frame_000017_depth.npy`
+  - `data\real_corridor\depth\frame_000018_depth.npy`
+  - `data\real_corridor\depth\frame_000019_depth.npy`
+  - `data\real_corridor\depth\frame_000020_depth.npy`
+  - `data\real_corridor\depth\frame_000021_depth.npy`
+  - `data\real_corridor\depth\frame_000022_depth.npy`
+  - `data\real_corridor\depth\frame_000023_depth.npy`
+  - `data\real_corridor\depth\frame_000024_depth.npy`
+  - `data\real_corridor\depth\frame_000025_depth.npy`
+  - `data\real_corridor\depth\frame_000026_depth.npy`
+  - `data\real_corridor\depth\frame_000027_depth.npy`
+  - `data\real_corridor\depth\frame_000028_depth.npy`
+  - `data\real_corridor\depth\frame_000029_depth.npy`
+  - `data\real_corridor\depth\frame_000030_depth.npy`
+  - `data\real_corridor\depth\frame_000031_depth.npy`
+  - `data\real_corridor\depth\frame_000032_depth.npy`
+  - `data\real_corridor\depth\frame_000033_depth.npy`
+  - `data\real_corridor\depth\frame_000034_depth.npy`
+  - `data\real_corridor\depth\frame_000035_depth.npy`
+  - `data\real_corridor\depth\frame_000036_depth.npy`
+  - `data\real_corridor\depth\frame_000037_depth.npy`
+  - `data\real_corridor\depth\frame_000038_depth.npy`
+  - `data\real_corridor\depth\frame_000039_depth.npy`
+  - `data\real_corridor\depth\frame_000040_depth.npy`
+  - `data\real_corridor\depth\frame_000041_depth.npy`
+  - `data\real_corridor\depth\frame_000042_depth.npy`
+  - `data\real_corridor\depth\frame_000043_depth.npy`
+  - `data\real_corridor\depth\frame_000044_depth.npy`
+  - `data\real_corridor\depth\frame_000045_depth.npy`
+  - `data\real_corridor\depth\frame_000046_depth.npy`
+  - `data\real_corridor\depth\frame_000047_depth.npy`
+  - `data\real_corridor\depth\frame_000048_depth.npy`
+  - `data\real_corridor\depth\frame_000049_depth.npy`
+  - `data\real_corridor\depth\frame_000050_depth.npy`
+  - `data\real_corridor\depth\frame_000051_depth.npy`
+  - `data\real_corridor\depth\frame_000052_depth.npy`
+  - `data\real_corridor\depth\frame_000053_depth.npy`
+  - `data\real_corridor\depth\frame_000054_depth.npy`
+  - `data\real_corridor\depth\frame_000055_depth.npy`
+  - `data\real_corridor\depth\frame_000056_depth.npy`
+  - `data\real_corridor\depth\frame_000057_depth.npy`
+  - `data\real_corridor\depth\frame_000058_depth.npy`
+  - `data\real_corridor\depth\frame_000059_depth.npy`
+  - `data\real_corridor\depth\frame_000060_depth.npy`
+  - `data\real_corridor\depth\frame_000061_depth.npy`
+  - `data\real_corridor\depth\frame_000062_depth.npy`
+  - `data\real_corridor\depth\frame_000063_depth.npy`
+  - `data\real_corridor\depth\frame_000064_depth.npy`
+  - `data\real_corridor\depth\frame_000065_depth.npy`
+  - `data\real_corridor\depth\frame_000066_depth.npy`
+  - `data\real_corridor\depth\frame_000067_depth.npy`
+  - `data\real_corridor\depth\frame_000068_depth.npy`
+  - `data\real_corridor\depth\frame_000069_depth.npy`
+  - `data\real_corridor\depth\frame_000070_depth.npy`
+  - `data\real_corridor\depth\frame_000071_depth.npy`
+  - `data\real_corridor\depth\frame_000072_depth.npy`
+  - `data\real_corridor\depth\frame_000073_depth.npy`
+  - `data\real_corridor\depth\frame_000074_depth.npy`
+  - `data\real_corridor\depth\frame_000075_depth.npy`
+  - `data\real_corridor\depth\frame_000076_depth.npy`
+  - `data\real_corridor\depth\frame_000077_depth.npy`
+  - `data\real_corridor\depth\frame_000078_depth.npy`
+  - `data\real_corridor\depth\frame_000079_depth.npy`
+  - `data\real_corridor\depth\frame_000080_depth.npy`
+  - `data\real_corridor\depth\frame_000081_depth.npy`
+  - `data\real_corridor\depth\frame_000082_depth.npy`
+  - `data\real_corridor\depth\frame_000083_depth.npy`
+  - `data\real_corridor\depth\frame_000084_depth.npy`
+  - `data\real_corridor\depth\frame_000085_depth.npy`
+  - `data\real_corridor\depth\frame_000086_depth.npy`
+  - `data\real_corridor\depth\frame_000087_depth.npy`
+  - `data\real_corridor\depth\frame_000088_depth.npy`
+  - `data\real_corridor\depth\frame_000089_depth.npy`
+  - `data\real_corridor\depth\frame_000090_depth.npy`
+  - `data\real_corridor\depth\frame_000091_depth.npy`
+  - `data\real_corridor\depth\frame_000092_depth.npy`
+  - `data\real_corridor\depth\frame_000093_depth.npy`
+  - `data\real_corridor\depth\frame_000094_depth.npy`
+  - `data\real_corridor\depth\frame_000095_depth.npy`
+  - `data\real_corridor\depth\frame_000096_depth.npy`
+  - `data\real_corridor\depth\frame_000097_depth.npy`
+  - `data\real_corridor\depth\frame_000098_depth.npy`
+  - `data\real_corridor\depth\frame_000099_depth.npy`
+  - `data\real_corridor\depth\frame_000100_depth.npy`
+  - `data\real_corridor\depth\frame_000101_depth.npy`
+  - `data\real_corridor\depth\frame_000102_depth.npy`
+  - `data\real_corridor\depth\frame_000103_depth.npy`
+  - `data\real_corridor\depth\frame_000104_depth.npy`
+  - `data\real_corridor\depth\frame_000105_depth.npy`
+  - `data\real_corridor\depth\frame_000106_depth.npy`
+  - `data\real_corridor\depth\frame_000107_depth.npy`
+  - `data\real_corridor\depth\frame_000108_depth.npy`
+  - `data\real_corridor\depth\frame_000109_depth.npy`
+  - `data\real_corridor\depth\frame_000110_depth.npy`
+  - `data\real_corridor\depth\frame_000111_depth.npy`
+  - `data\real_corridor\depth\frame_000112_depth.npy`
+  - `data\real_corridor\depth\frame_000113_depth.npy`
+  - `data\real_corridor\depth\frame_000114_depth.npy`
+  - `data\real_corridor\depth\frame_000115_depth.npy`
+  - `data\real_corridor\depth\frame_000116_depth.npy`
+  - `data\real_corridor\depth\frame_000117_depth.npy`
+  - `data\real_corridor\depth\frame_000118_depth.npy`
+  - `data\real_corridor\depth\frame_000119_depth.npy`
+  - `data\real_corridor\depth\frame_000120_depth.npy`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 4 pipeline: dense depth estimation orchestration
+
+
+### [T7.13] Task Completed
+- **Completed:** 2026-12-13T15:22:20.921169+00:00
+- **Files created:**
+  - `data\real_corridor\refined\refined.ply`
+- **Files modified:**
+  - (none)
+- **Implementation notes:** Stage 7 pipeline complete: 1269633 Gaussians, 0 added
+
 ## Statistics
 
 - **Total tasks:** 94 (94 DONE, 0 remaining)
@@ -13435,3 +13722,135 @@ of 93,740 points instead of collapsing them, and PSNR rose from 21.75 to 30.67.
   fused point against the *first* camera, deleting 19,040 of 24,056 points
   (the far walls) on an indoor walkthrough.
 - Tests: 455 passing (was 433), including 22 new ones for the perspective path.
+
+## T9.1 - SphereForge V3
+
+- Completed 2026-12-13T14:03:15-05:00. Dependencies verified against the V2 task log.
+- Added src/sphereforge/v3/{prepare,scene,pipeline,__init__}.py, configs/v3_360.yaml,
+  configs/v3_corridor.yaml, configs/v3_indoor_pilot.yaml, configs/v3_indoor_dense.yaml,
+  tests/test_panorama_contract.py, tests/test_v3.py and V3.md.
+- Updated CLI and config, COLMAP I/O, Stage 1 timing, Stage 3 model selection and matching,
+  Stage 5 geometry, Stage 6 training and checkpoints, Stage 7 camera loading, Stage 8 export
+  and viewer, pyproject.toml, ignore rules, README.md, TASKS.md and TRAINING_CONTEXT.md.
+- V3 uses sparse tracks, RGB and optional aligned depth. Dense seeding and occlusion
+  recovery remain in V2. Reopened exported files for quantitative checks and comparisons.
+- Validation passed 479 pytest tests with three warnings. Compilation and Ruff passed for
+  all changed Python files. Repository-wide Ruff reported 61 findings in untouched files.
+  Checked all 66,733 corridor observations against pycolmap. Verified matching checkpoint
+  exports on both real datasets. See TRAINING_CONTEXT.md for timing and limitations.
+- The repository index was read-only in this session. Changes are in the working tree.
+
+## T9.2 - V3.1 fast-motion reconstruction
+
+- Completed 2026-12-14T01:53:34+00:00. Verified T9.1 before starting.
+- Added src/sphereforge/v3/{motion,sampling,validate}.py and review.html, four presets
+  configs/v3_indoor_{motion,spacing,quality,clearance}.yaml and tests/test_v3_motion.py.
+- Updated src/sphereforge/{cli,config}.py, v3/{pipeline,scene}.py, Stage 2 cubemap,
+  masking and pipeline, Stage 6 erp_loss and training_loop, pyproject.toml, README.md,
+  V3.md, TRAINING_CONTEXT.md and TASKS.md. Added optional training masks, measured
+  intermediate poses and full-image validation with a local comparison page.
+- Deviation from V2 is opt-in through V3. Evaluated the earlier model plus five exports
+  on 12 unused panoramas. See TRAINING_CONTEXT.md for measured results and limits.
+- Passed 491 tests with three warnings. Compilation and Ruff passed on all changed
+  Python files. Repository-wide Ruff reports 61 findings in untouched files.
+  Verified both completed checkpoint restores, all six benchmark PLY hashes and matching
+  references across 864 paired images. PNG quantization changed measured PSNR by <0.01 dB.
+- The repository index is read-only in this environment. Changes remain in the working tree.
+
+## T9.3 - V3.2 camera alignment and higher-resolution refinement
+
+- Completed 2026-12-14T02:33:01+00:00. Verified T9.2 and its training handoff before starting.
+- Added src/sphereforge/v3/{pose,refine}.py, configs/v3_indoor_{control,detail,pose,check}.yaml
+  and tests/test_v3_refine.py. Updated src/sphereforge/{config,cli}.py, the Stage 6 training
+  loop, v3/{pipeline,validate}.py, v3/review.html, README.md, V3.md, TASKS.md and TRAINING_CONTEXT.md.
+- Added an opt-in pass for completed V3 RGB rigs with raw checkpoint validation,
+  full shuffled passes, shared training-only pose corrections, source reprojection,
+  explicit evaluation width and SSIM. Original V2 and V3 training defaults are unchanged.
+- All 498 tests passed with three pre-existing warnings. Changed Python files pass
+  compilation and Ruff. Repository-wide Ruff reports 61 issues in untouched files.
+  Confirmed exact recovery mid-epoch on CPU, compared three CUDA runs against the
+  parent at two resolutions and verified PLY equivalence without compact-box culling.
+- Could not stage files because the Git index is read-only. Changes are in the working tree.
+
+## T9.4 - V3.3 geometry and camera coverage
+
+- Completed 2026-12-16T03:22:27+00:00. Added camera sampling based on rotation and travel, training-only
+  three-view triangulation, sparse depth supervision, guarded free-space filtering and
+  pre-training clearance. Existing presets retain their checkpoint fingerprints.
+- Added the walkthrough command, speed-adjusted trajectory diagnostic and a weakest
+  frame shortcut in the local comparison page. See V3.md for commands and
+  TRAINING_CONTEXT.md for the benchmark, rejected options and quality limits.
+- Trained seven CUDA variants and compared two more filtered exports from completed
+  checkpoints. Verified PLY hashes for eleven runs at two resolutions and checked
+  paired reference pixels and scores on selected cameras. Decoded both 172-frame
+  recovery videos and checked the review controls.
+- All 510 tests passed with three existing warnings. Windows required preloading
+  pycolmap before pytest collection in a terminal. Compilation and Ruff passed for
+  the changed Python files. Repository-wide Ruff still reports 61 findings in other files.
+  The repository index remains read-only.
+
+## T9.5 - V3.4 doorway extension and turn recovery
+
+- Completed 2026-12-16T22:05:50+00:00. Implemented a speed-aware tracking retry, local rig
+  registration, anchored bundle adjustment, track refitting and checkpoint
+  transfer. Added snapshot and registered-depth checks. Preserved the original
+  training and test split and kept the existing models intact.
+- Changed config.py, cli.py, V3 sampling, geometry, pipeline, refinement and
+  validation. Added alignment.py, bundle.py, extension.py, snapshot.py,
+  track_check.py, four indoor presets and tests/test_v3_extension.py.
+  Updated README.md, V3.md, TRAINING_CONTEXT.md and TASKS.md.
+- Completed Turn, Doorway and Refit training. Checked 2,928 rendered comparisons
+  across four evaluations, verified five PLY hashes, sampled matching reference
+  images and scores, decoded both 772-frame videos, and exercised the review
+  page controls. The Refit export still shows serious depth errors at the second
+  turn. Keep Recovery for the shorter scene. See TRAINING_CONTEXT.md.
+- Verified checkpoint preparation by reproducing the run fingerprint. All 526
+  tests passed across a CPU run and the separate CUDA test. Three existing
+  warnings remain. Compilation and Ruff passed for the changed Python files.
+  Repository-wide Ruff reports 61 unrelated findings. The Git index is read-only.
+
+## T9.6 - V3.5 local reconstruction and joint training
+
+- Completed 2026-12-16T22:53:48+00:00. Trained independent RGB and
+  depth-guided local models. Combined the raw sparse clouds after checking
+  depth and image quality. Trained and refined a full-route model using the
+  same calibration. Kept all prior models intact.
+- Added v3/local.py, support.py, paired.py, four indoor presets and
+  tests/test_v3_local.py. Updated cli.py, v3/refine.py, snapshot.py,
+  validate.py, review.html, walkthrough.py, README.md, V3.md,
+  TRAINING_CONTEXT.md and TASKS.md.
+- Reproduced Fine's training fingerprint on the resume path. Checked four
+  final checkpoints, six PLY hashes and 4,992 rendered comparisons from
+  nine reports. Verified sampled reference images and scores, confirmed
+  60 separate test timestamps, decoded four videos, tested the review
+  controls and compared overlapping camera measurements.
+- Guided recovered the strongest turn detail. Fine improved on Refit on all
+  28 added test panoramas across two sets, with a regression on the original
+  route. No global replacement. See data/v3/SphereForge-v3.5.html and
+  TRAINING_CONTEXT.md for results and remaining alignment questions.
+- All 541 tests passed across CPU and CUDA runs. Three existing warnings
+  remain. Compilation and Ruff passed on the changed Python files.
+  Repository-wide Ruff reports 61 findings elsewhere. The GPU slowed to
+  210 MHz near the end of training. The repository index remains read-only.
+
+## T9.7 - V3.6 cross-section alignment and route assembly
+
+- Completed 2026-12-17T12:37:18+00:00. Checked training-only
+  feature correspondences, tested a static merge and exported the two
+  independently trained scenes with spatially controlled rendering.
+  Retained the original training runs. Weak cross-map pose estimates at
+  the turn precluded a reliable single correction.
+- Added v3/assemble.py, carve.py, crosscheck.py, route.py and viewer.py,
+  tests/test_v3_assembly.py, configs/v3_indoor_verification.yaml and
+  scripts/SphereForge-v3.6.bat. Updated cli.py, common/colmap_helpers.py,
+  v3/pipeline.py, validate.py, paired.py, track_check.py and walkthrough.py.
+  Updated README.md, V3.md, TRAINING_CONTEXT.md and TASKS.md.
+- Verified 85 separate test timestamps, 4,404 image comparisons across four
+  reports, sampled reference pixels and PSNR, seven export hashes, paired
+  depth results and both 772-frame videos. Checked the route archive,
+  HTML controls, a pixel-exact CUDA still and simulated viewer navigation.
+  Route improved 20 of 25 new panoramas over Fine, with lower coverage
+  and weaker sideways agreement at the doorway. See TRAINING_CONTEXT.md.
+- All 552 tests passed in separate CPU and CUDA runs. Three existing warnings
+  remain. Compilation and Ruff passed on the changed Python files. The
+  repository has 61 unrelated lint findings and a read-only Git index.

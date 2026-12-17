@@ -123,7 +123,14 @@ def extract_perspective_view(
             f"Expected ERP image with shape (H, W, C), got {erp_image.shape}"
         )
 
-    erp_h, erp_w = erp_image.shape[:2]
+    u, v = perspective_remap(erp_image.shape[1], erp_image.shape[0], yaw_deg, pitch_deg, fov_deg)
+    return cv2.remap(erp_image, u, v, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+
+
+def perspective_remap(
+    erp_w: int, erp_h: int, yaw_deg: float, pitch_deg: float, fov_deg: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build Stage 2 sampling coordinates for reuse across same-sized video frames."""
     render_res = max(256, int(erp_w / 4 * fov_deg / 90))
     focal = render_res / (2.0 * math.tan(math.radians(fov_deg) / 2.0))
     cx_out = render_res / 2.0
@@ -147,13 +154,7 @@ def extract_perspective_view(
     dirs_world = np.einsum("ij,...j->...i", rotation.T, dirs_cam)
     erp_u, erp_v = _direction_to_erp_uv(dirs_world, erp_w, erp_h)
 
-    return cv2.remap(
-        erp_image,
-        erp_u.astype(np.float32),
-        erp_v.astype(np.float32),
-        interpolation=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_WRAP,
-    )
+    return erp_u.astype(np.float32), erp_v.astype(np.float32)
 
 
 def extract_cubemap(

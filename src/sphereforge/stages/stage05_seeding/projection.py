@@ -29,7 +29,7 @@ def project_to_3d(
 
     The ray direction (y-up convention) is::
 
-        d = (sin(phi)*cos(theta), cos(phi), sin(phi)*sin(theta))
+        d = (-sin(phi)*sin(theta), cos(phi), sin(phi)*cos(theta))
 
     and the 3-D position is ``depth[v, u] * d``.
 
@@ -108,15 +108,15 @@ def project_to_3d(
 
         n_sampled = depth_samples.size
 
-    # Ray directions (y-up)
+    # Inverse of Stage 2 longitude atan2(x, -z), with y up.
     sin_phi = np.sin(phi)
     cos_phi = np.cos(phi)
     sin_theta = np.sin(theta)
     cos_theta = np.cos(theta)
 
-    dx = sin_phi * cos_theta
+    dx = -sin_phi * sin_theta
     dy = cos_phi
-    dz = sin_phi * sin_theta
+    dz = sin_phi * cos_theta
 
     # Valid mask: depth > 0
     valid = depth_samples > 0

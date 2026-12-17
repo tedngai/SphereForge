@@ -88,3 +88,4 @@ Desktop.ini
 /.build-tmp/
 # Stray Windows file-system logging noise
 /.CIO-*.log.*
+/data/v3/

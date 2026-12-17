@@ -32,37 +32,35 @@ def _count_points3d(path: Path) -> int:
         return 0
 
 
-def _select_best_model_dir(sparse_dir: Path) -> Path:
+def _select_best_model_dir(sparse_dir: Path, *, poses_only: bool = False) -> Path:
     """Pick the largest sub-model when a COLMAP run produced several.
 
     Incremental mapping can emit more than one reconstruction
     (``sparse/0``, ``sparse/1``, ...). Downstream stages need the model with
     the most registered images, not whichever folder happens to be first.
     """
+    if poses_only:
+        complete = _select_best_model_dir(sparse_dir)
+        if complete != sparse_dir:
+            return complete
+    required = ("cameras", "images") if poses_only else ("cameras", "images", "points3D")
     candidates = [
-        d
-        for d in sorted(sparse_dir.iterdir())
-        if d.is_dir()
-        and (
-            (d / "images.bin").exists()
-            or (d / "images.txt").exists()
-            or (d / "cameras.bin").exists()
-            or (d / "cameras.txt").exists()
+        d for d in sorted(sparse_dir.iterdir())
+        if d.is_dir() and any(
+            all((d / f"{name}.{suffix}").is_file() for name in required)
+            for suffix in ("bin", "txt")
         )
     ]
     if len(candidates) <= 1:
         return candidates[0] if candidates else sparse_dir
 
     def score(d: Path) -> tuple[int, int]:
-        points = max(
-            _count_points3d(d / "points3D.bin"),
-            _count_points3d(d / "points3D.txt"),
-        )
-        images_size = max(
-            (d / "images.bin").stat().st_size if (d / "images.bin").exists() else 0,
-            (d / "images.txt").stat().st_size if (d / "images.txt").exists() else 0,
-        )
-        return (points, images_size)
+        if (d / "images.bin").is_file():
+            with (d / "images.bin").open("rb") as f:
+                count = struct.unpack("<Q", f.read(8))[0]
+        else:
+            count = len(parse_images_txt(d / "images.txt"))
+        return count, max(_count_points3d(d / "points3D.bin"), _count_points3d(d / "points3D.txt"))
 
     best = max(candidates, key=score)
     logger.info(
@@ -74,7 +72,7 @@ def _select_best_model_dir(sparse_dir: Path) -> Path:
     return best
 
 
-def read_sparse_model(sparse_dir: Path) -> dict:
+def read_sparse_model(sparse_dir: Path, *, poses_only: bool = False) -> dict:
     """Read a COLMAP sparse reconstruction from disk.
 
     Supports both the text format (``cameras.txt``, ``images.txt``,
@@ -85,6 +83,7 @@ def read_sparse_model(sparse_dir: Path) -> dict:
     Args:
         sparse_dir: Directory containing the COLMAP sparse model files.
             This is typically ``sparse/0/`` or ``sparse/``.
+        poses_only: Read camera poses even when the point cloud is absent.
 
     Returns:
         Dict with keys ``"cameras"``, ``"images"``, ``"points3D"``, each
@@ -97,7 +96,7 @@ def read_sparse_model(sparse_dir: Path) -> dict:
 
     # If the caller passes the parent (e.g. sparse/), look for a sub-model.
     if not (sparse_dir / "cameras.txt").exists() and not (sparse_dir / "cameras.bin").exists():
-        sub = _select_best_model_dir(sparse_dir)
+        sub = _select_best_model_dir(sparse_dir, poses_only=poses_only)
         if sub.is_dir():
             sparse_dir = sub
             logger.debug("Redirected sparse model read to %s", sub)
@@ -115,16 +114,16 @@ def read_sparse_model(sparse_dir: Path) -> dict:
     bin_images = sparse_dir / "images.bin"
     bin_points = sparse_dir / "points3D.bin"
 
-    if txt_cameras.exists() and txt_images.exists() and txt_points.exists():
+    if txt_cameras.exists() and txt_images.exists() and (poses_only or txt_points.exists()):
         logger.info("Reading sparse model in text format from %s", sparse_dir)
         cameras = parse_cameras_txt(txt_cameras)
         images = parse_images_txt(txt_images)
-        points3D = parse_points3d_txt(txt_points)
-    elif bin_cameras.exists() and bin_images.exists() and bin_points.exists():
+        points3D = {} if poses_only else parse_points3d_txt(txt_points)
+    elif bin_cameras.exists() and bin_images.exists() and (poses_only or bin_points.exists()):
         logger.info("Reading sparse model in binary format from %s", sparse_dir)
         cameras = read_colmap_binary(bin_cameras)
         images = read_colmap_binary(bin_images)
-        points3D = read_colmap_binary(bin_points)
+        points3D = {} if poses_only else read_colmap_binary(bin_points)
     else:
         raise FileNotFoundError(
             f"No COLMAP sparse model files found in {sparse_dir}. "

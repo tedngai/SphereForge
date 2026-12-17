@@ -1,0 +1,53 @@
+# Use one continuous shot or select one with v3.shot (1-based).
+data_dir: data/v3/indoor_geometry
+v3:
+  max_width: 384
+  refinement:
+    parent: data/v3/indoor_detail
+    lr_scale: 0.25
+    geometry:
+      extra_frames: 8
+      depth_seeds: 50000
+      depth_weight: 0.06
+      reserve_indices: [1495, 1508, 1516, 1529, 1534, 1554, 1571, 1576, 1586, 1588, 1644, 1648]
+    crop_width: 640
+  video_sampling:
+    video: data/raw/anitkabir_360_walkthrough_2x1.mp4
+    spacing_ratio: 0.03
+    max_frames: 48
+    reserve_indices: [1504, 1524, 1558, 1583, 1616, 1637, 1512, 1537, 1562, 1574, 1595, 1629]
+  export_clearance_ratio: 0.05
+  max_seed_scale: 0.65
+  holdout_frames: [frame_000014.png, frame_000029.png]
+  min_psnr_db: 22
+stage01:
+  input_fps: 6
+  start_seconds: 59.5
+  duration_seconds: 7
+  chunk_size: 1
+  min_luminance: 5
+  max_luminance: 250
+stage02:
+  projection_layout: panorama_rig
+  crop_resolution: 384
+  generate_masks: false
+stage03:
+  feature_type: sift
+  matcher_type: sequential
+  panorama_temporal_window: 3
+  panorama_pair_strategy: neighbors
+  panorama_use_match_list: true
+  panorama_use_pycolmap_rig: true
+  refine_intrinsics: false
+  dense_reconstruction: false
+  min_registration_fraction: 0.8
+stage06:
+  iterations: 2208
+  densify_until_iter: 0
+  max_gaussians: 580000
+  checkpoint_every: 1104
+  prune_every: 0
+stage08:
+  compact_box_culling: false
+  min_opacity: 0.01
+  export_format: [ply, html]

@@ -18,6 +18,9 @@ def extract_frames(
     video_path: Path,
     output_dir: Path,
     fps: int = 5,
+    *,
+    start_seconds: float = 0,
+    duration_seconds: float | None = None,
 ) -> list[Path]:
     """Extract frames from a video file at a target FPS using FFmpeg.
 
@@ -29,6 +32,8 @@ def extract_frames(
         output_dir: Directory where extracted PNG frames will be written.
             Created automatically if it does not exist.
         fps: Target extraction framerate.  Defaults to 5.
+        start_seconds: Start of the desired shot on the source timeline.
+        duration_seconds: Optional length of the shot.
 
     Returns:
         Sorted list of Paths to the extracted frame PNGs.
@@ -66,10 +71,18 @@ def extract_frames(
 
     # --- Build FFmpeg command ------------------------------------------------
     output_pattern = output_dir / "frame_%06d.png"
+    # Sample on the original timeline so a crop keeps the same frame phase as
+    # extraction of the complete video, even for non-integral source periods.
+    filters = [f"fps={fps}"]
+    if start_seconds or duration_seconds is not None:
+        trim = f"trim=start={start_seconds}"
+        if duration_seconds is not None:
+            trim += f":end={start_seconds + duration_seconds}"
+        filters.extend([trim, "setpts=PTS-STARTPTS"])
     cmd = [
         "ffmpeg",
         "-i", str(video_path),
-        "-vf", f"fps={fps}",
+        "-vf", ",".join(filters),
         "-q:v", "2",  # high-quality PNG
         str(output_pattern),
     ]

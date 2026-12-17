@@ -2,7 +2,24 @@
 
 Transform 360° camera footage into high-quality 3D Gaussian Splat scenes.
 
-SphereForge is an 8-stage pipeline that takes equirectangular (360°) video or images and produces optimized 3D Gaussian Splat files ready for viewing and streaming. It integrates the latest research in panoramic depth estimation, distortion-aware optimization, and multi-view hole filling.
+**Start with [SphereForge V3](V3.md)** for new reconstructions. The V3 presets use registered
+cameras, sparse RGB initialization, bounded gsplat training, resumable checkpoints and held-out
+evaluation of the exported file. Use the corridor preset for perspective footage and the 360
+preset for equirectangular video. For fast walkthroughs, see the [camera spacing and video
+validation guide](V3.md#improve-fast-sections-of-a-360-shot). For completed sampled runs,
+[V3.2 refinement](V3.md#v32-refinement) adds source-resolution crops and optional rig pose
+corrections with a fixed validation path. [V3.3 geometry and camera coverage](V3.md#v33-geometry-and-camera-coverage)
+adds training-only multiview tracks, camera sampling around turns and synchronized walkthroughs.
+[V3.4 doorway extension](V3.md#v34-doorway-extension) continues a calibrated shot across
+a rapid turn, with independent checks on the overlap and unseen video frames.
+[V3.5 local reconstruction](V3.md#v35-local-reconstruction-and-joint-training)
+rebuilds the extension from sparse points, checks depth at shared features
+and combines both camera paths in a fresh training run.
+[V3.6 route assembly](V3.md#v36-route-assembly) checks landmark agreement,
+keeps conflicting geometry in separate layers and adds a local CUDA viewer.
+Open `scripts/SphereForge-v3.6.bat` to inspect the existing indoor route.
+
+Configs without a V3 section continue to use the original eight-stage pipeline documented below.
 
 ## Pipeline Overview
 

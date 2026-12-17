@@ -3,8 +3,7 @@
 Main optimization loop that combines ErpGS distortion-aware loss,
 360-GeoGS depth/normal regularization, and ImprovedGS+ densification/pruning.
 
-The differentiable rasterizer uses gsplat (Apache 2.0) when available,
-falling back to a random-tensor stub when gsplat is not installed.
+Training requires gsplat's differentiable CUDA rasterizer.
 
 gsplat API reference (v1.x, verified 2025-01):
     from gsplat import rasterization
@@ -38,7 +37,6 @@ from sphereforge.stages.stage06_optimization.erp_loss import (
     scale_flattening_loss,
 )
 from sphereforge.stages.stage06_optimization.pruning import (
-    PruningBuffer,
     rap_prune,
 )
 from sphereforge.stages.stage06_optimization.split_clone import (
@@ -49,7 +47,7 @@ from sphereforge.stages.stage06_optimization.split_clone import (
 if TYPE_CHECKING:
     from sphereforge.config import Stage06Config
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("sphereforge.stage06.training")
 
 # ---------------------------------------------------------------------------
 # gsplat availability check
@@ -67,14 +65,14 @@ try:
     if _gsplat_backend._C is None:
         logger.warning(
             "gsplat is installed but its CUDA extension is not built; "
-            "render_gaussians() will use the stub. Build it with "
+            "build it with "
             "scripts/build_gsplat_cuda.bat (needs the CUDA toolkit and MSVC)."
         )
     else:
         _HAS_GSPLAT = True
         logger.debug("gsplat is available — using real rasterizer")
 except ImportError:
-    logger.debug("gsplat is NOT available — render_gaussians() will use random stub")
+    logger.debug("gsplat is unavailable. Rendering requires the CUDA rasterizer.")
 
 
 # ---------------------------------------------------------------------------
@@ -141,10 +139,8 @@ def render_gaussians(
 ) -> tuple[Tensor, Tensor, Tensor] | tuple[Tensor, Tensor, Tensor, dict[str, Any]]:
     """Render Gaussians from a single camera view.
 
-    When gsplat is installed, delegates to ``gsplat.rasterization()`` for
-    high-performance CUDA-accelerated differentiable rendering.  When gsplat
-    is not available, falls back to a random-tensor stub that matches the
-    expected output shapes (useful for CPU-only testing / CI).
+    Delegates to gsplat for differentiable rendering.
+    Raises RuntimeError when the CUDA rasterizer is unavailable.
 
     gsplat version compatibility notes:
         - gsplat >= 1.0: ``rasterization()`` signature used here is stable.
@@ -313,6 +309,9 @@ def _render_gaussians_gsplat(
     if render_colors.shape[-1] > 3:
         # Depth channel is the last channel
         rendered_depth = render_colors[0, :, :, 3]  # (H, W)
+        if render_mode == "RGB+D":
+            # Older gsplat supplies accumulated, not expected, optical-axis depth.
+            rendered_depth = rendered_depth / rendered_alpha.clamp_min(1e-8)
     else:
         # No depth in output — derive from alpha-weighted z-buffer
         # This is a rough approximation; prefer render_mode with depth.
@@ -326,34 +325,6 @@ def _render_gaussians_gsplat(
 
     if return_info:
         return rendered_image, rendered_depth, rendered_alpha, info
-    return rendered_image, rendered_depth, rendered_alpha
-
-
-def _render_gaussians_stub(
-    means: Tensor,
-    image_height: int,
-    image_width: int,
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Fallback stub renderer that returns random tensors of the correct shape.
-
-    Used when gsplat is not installed.  Not suitable for actual training —
-    only for testing / CI where the rasterizer is not needed.
-
-    Args:
-        means: Gaussian positions (N, 3).  Used only to determine device.
-        image_height: Rendered image height.
-        image_width: Rendered image width.
-
-    Returns:
-        Tuple of (rendered_image, rendered_depth, rendered_alpha) with the
-        same shapes as the real renderer.
-    """
-    device = means.device
-
-    rendered_image = torch.rand(3, image_height, image_width, device=device) * 0.8 + 0.1
-    rendered_depth = torch.rand(image_height, image_width, device=device) * 10.0 + 1.0
-    rendered_alpha = torch.rand(image_height, image_width, device=device) * 0.5 + 0.5
-
     return rendered_image, rendered_depth, rendered_alpha
 
 
@@ -405,12 +376,46 @@ def expand_sh_degree(colors: Tensor, current_degree: int, target_degree: int) ->
 # ---------------------------------------------------------------------------
 
 
+def track_depth_loss(
+    depth: Tensor,
+    alpha: Tensor,
+    tracks: tuple[Tensor, Tensor],
+) -> Tensor:
+    """Penalize symmetric relative depth error at verified multiview observations.
+
+    Both depths are in the model's optical-axis units. Uncovered pixels are ignored.
+    """
+    rows, target = (t.to(depth.device) for t in tracks)
+    estimated = depth.reshape(-1)[rows]
+    valid = (
+        (alpha.reshape(-1)[rows].detach() > 0.5)
+        & torch.isfinite(estimated)
+        & torch.isfinite(target)
+        & (estimated > 0)
+        & (target > 0)
+    )
+    z = estimated.masked_fill(~valid, 1.0)
+    d = target.masked_fill(~valid, 1.0)
+    relative = (z - d) / (z + d).clamp_min(1e-8)
+    return (torch.sqrt(relative.square() + 1e-6) - 1e-3).sum() / valid.sum().clamp_min(1)
+
+
+def _epoch_order(size: int, seed: int, epoch: int) -> list[int]:
+    """Shuffle each refinement epoch independently for deterministic mid-epoch recovery."""
+    rng = torch.Generator().manual_seed(seed + epoch)
+    return torch.randperm(size, generator=rng).tolist()
+
+
 def train_gaussians(
     initial_gaussians: dict[str, Tensor],
     training_views: list[dict[str, Any]],
     config: Stage06Config,
     device: str = "auto",
     checkpoint_dir: Path | None = None,
+    *,
+    run_id: str | None = None,
+    resume: bool = False,
+    refinement_lr: float | None = None,
 ) -> dict[str, Tensor]:
     """Train Gaussians via multi-view optimization.
 
@@ -431,11 +436,15 @@ def train_gaussians(
         initial_gaussians: Dict with keys: positions (N,3), colors (N,K),
             opacities (N,), scales (N,3), rotations (N,4).
         training_views: List of dicts, each with: viewmat (4,4), fov, height,
-            width, target_image (3,H,W), target_depth (H,W), optional K,
+            width, target_image (3,H,W), optional target_depth (H,W), K,
             and latitudes (H,W).
         config: Stage06 configuration.
         device: "auto", "cuda", or "cpu".
-        checkpoint_dir: Optional directory to save intermediate PLY checkpoints.
+        checkpoint_dir: Directory for PLY snapshots or resumable V3 checkpoints.
+        run_id: Fingerprint of the V3 data, cameras and training settings.
+        resume: Restore matching optimizer and gradient history when available.
+        refinement_lr: Enable full shuffled passes and decay from this multiplier for
+            an existing model whose colors are already spherical harmonics.
 
     Returns:
         Dict with final Gaussian attributes (same keys as initial_gaussians).
@@ -450,7 +459,11 @@ def train_gaussians(
     # identical inputs). Require at least half the run to use the target degree.
     _sh_ramp = 2500
     _sh_active_from = _sh_ramp * config.sh_degree
-    if config.sh_degree > 0 and config.iterations - _sh_active_from < config.iterations // 2:
+    if (
+        refinement_lr is None
+        and config.sh_degree > 0
+        and config.iterations - _sh_active_from < config.iterations // 2
+    ):
         logger.warning(
             "iterations=%d leaves only %d iterations at sh_degree=%d (it activates "
             "at %d); quality will be dominated by diffuse colour — consider >= %d",
@@ -470,6 +483,30 @@ def train_gaussians(
             "(needs the CUDA toolkit and Visual Studio Build Tools)."
         )
 
+    if not training_views:
+        raise ValueError("Training requires at least one registered view")
+    if config.max_gaussians < 1 or config.iterations < 1 or config.densify_every < 1:
+        raise ValueError("Invalid training budget")
+    n_initial = len(initial_gaussians["positions"])
+    if n_initial == 0:
+        raise ValueError("Cannot train an empty scene")
+    if n_initial > config.max_gaussians:
+        # Apply the bound before uploading any optimizer parameters.
+        logger.warning("Reducing %d initial splats to %d", n_initial, config.max_gaussians)
+        rows = torch.randperm(n_initial, generator=torch.Generator().manual_seed(42))
+        initial_gaussians = {
+            k: v[rows[:config.max_gaussians]] for k, v in initial_gaussians.items()
+        }
+    state_path = checkpoint_dir / "latest.pt" if checkpoint_dir and run_id else None
+    saved = None
+    if resume and state_path and state_path.exists():
+        saved = torch.load(state_path, map_location="cpu", weights_only=True)
+        if saved["run_id"] != run_id or saved["version"] != 3:
+            raise ValueError("Checkpoint does not match the active scene or training configuration")
+        if len(saved["params"]["positions"]) > config.max_gaussians:
+            raise ValueError("Checkpoint exceeds the Gaussian budget")
+        initial_gaussians = saved["params"]
+
     # Move initial Gaussians to device
     positions = initial_gaussians["positions"].to(device).requires_grad_(True)
     colors = initial_gaussians["colors"].to(device)
@@ -484,7 +521,7 @@ def train_gaussians(
     # Stage 5 emits RGB in [0, 1], so convert the DC term to SH space; otherwise
     # the rasteriser evaluates SH_C0 * rgb + 0.5 and renders a flat grey scene.
     SH_C0 = 0.28209479177387814
-    if colors.shape[1] == 1 and float(colors.max()) <= 1.5:
+    if saved is None and refinement_lr is None and colors.shape[1] == 1 and float(colors.max()) <= 1.5:
         colors = (colors - 0.5) / SH_C0
     colors = colors.clone().detach().requires_grad_(True)
 
@@ -510,12 +547,16 @@ def train_gaussians(
         ],
     )
 
-    # Pruning buffer for recovery-aware pruning
-    pruning_buffer = PruningBuffer(max_recovery_steps=5)
-
-    # Training state
+    base_lrs = [g["lr"] for g in optimizer.param_groups]
     n_gaussians = positions.shape[0]
-    prev_psnr = 0.0
+    start_iteration = 0
+    if saved is not None:
+        optimizer.load_state_dict(saved["optimizer"])
+        start_iteration = saved["next_step"]
+        torch.set_rng_state(saved["cpu_rng"])
+        if positions.is_cuda and saved["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(saved["cuda_rng"], device=positions.device)
+        logger.info("Resuming at iteration %d", start_iteration)
 
     logger.info(
         "Starting training: %d Gaussians, %d iterations, %d views, device=%s, "
@@ -524,36 +565,22 @@ def train_gaussians(
         _HAS_GSPLAT, current_sh_degree, target_sh_degree,
     )
 
-    # Pre-load view tensors to GPU once to avoid redundant .to() calls per iter
-    _gpu_views: list[dict[str, Any]] = []
-    for view in training_views:
-        gpu_view: dict[str, Any] = {
-            "viewmat": view["viewmat"].to(device),
-            "target_image": view["target_image"].to(device),
-            "target_depth": view["target_depth"].to(device),
-            "fov": view["fov"],
-            "height": view["height"],
-            "width": view["width"],
-        }
-        K = view.get("K", None)
-        if K is not None:
-            gpu_view["K"] = K.to(device)
-        latitudes = view.get("latitudes", None)
-        if latitudes is not None:
-            gpu_view["latitudes"] = latitudes.to(device)
-        # Zero latitude everywhere = cos weight 1: plain (unweighted) L1 + SSIM
-        # for pinhole views, through the same loss function.
-        gpu_view["uniform_latitudes"] = torch.zeros(
-            view["height"], view["width"], device=device
-        )
-        _gpu_views.append(gpu_view)
+    # Keep RGB and optional depth in host memory. Transfer only the sampled view.
+    if config.depth_reg_weight > 0 and any(v.get("target_depth") is None for v in training_views):
+        raise ValueError("Depth supervision requires a matched depth map for every training image")
+    uniform = torch.zeros((), device=device)
 
     # Gradient-based densification state (3DGS adaptive density control):
     # per-Gaussian sum of screen-space positional gradient norms and the number
     # of views in which the Gaussian was visible.
-    scene_extent = _scene_extent(_gpu_views, positions.detach())
+    scene_extent = _scene_extent(training_views, positions.detach())
     grad_accum = torch.zeros(positions.shape[0], device=device)
     grad_count = torch.zeros(positions.shape[0], device=device)
+    if saved is not None:
+        grad_accum = saved["grad_accum"].to(device)
+        grad_count = saved["grad_count"].to(device)
+        scene_extent = saved["scene_extent"]
+        del saved
     logger.info(
         "Densification: grad threshold %.2e, split above %.4f (percent_dense %.3f x "
         "scene extent %.3f), from iter %d to %d",
@@ -568,15 +595,28 @@ def train_gaussians(
     start_time = time.time()
 
     nan_skips = 0
-    for iteration in range(config.iterations):
-        # Pick a random training view
-        view_idx = torch.randint(0, len(_gpu_views), (1,)).item()
-        view = _gpu_views[view_idx]
-
-        viewmat = view["viewmat"]
-        target_image = view["target_image"]
-        target_depth = view["target_depth"]
-        latitudes = view.get("latitudes", None)
+    order: list[int] = []
+    for iteration in range(start_iteration, config.iterations):
+        if refinement_lr is None:
+            view_idx = torch.randint(0, len(training_views), (1,)).item()
+        else:
+            epoch, offset = divmod(iteration, len(training_views))
+            if not order or offset == 0:
+                order = _epoch_order(len(training_views), torch.initial_seed(), epoch)
+            view_idx = order[offset]
+            factor = refinement_lr * 0.2 ** (iteration / max(1, config.iterations - 1))
+            for group, rate in zip(optimizer.param_groups, base_lrs, strict=True):
+                group["lr"] = rate * factor
+        view = training_views[view_idx]
+        viewmat = view["viewmat"].to(device)
+        target_image = _target_rgb(view, device)
+        valid_mask = view.get("valid_mask")
+        if valid_mask is not None:
+            valid_mask = valid_mask.to(device)
+        target_depth = view["target_depth"].to(device) if config.depth_reg_weight > 0 else None
+        latitudes = view.get("latitudes")
+        if latitudes is not None:
+            latitudes = latitudes.to(device)
 
         # Normalize rotations (unit quaternions) — required by gsplat
         rotations_norm = rotations / (rotations.norm(dim=1, keepdim=True) + 1e-8)
@@ -607,7 +647,7 @@ def train_gaussians(
         else:
             sh_degree_to_use = active_sh_degree
 
-        # Render using gsplat (or stub fallback)
+        # Render the sampled calibrated camera using gsplat.
         rendered_image, rendered_depth, _rendered_alpha, render_info = render_gaussians(
             means=positions,
             quats=rotations_norm,
@@ -637,9 +677,10 @@ def train_gaussians(
         photo_loss = erp_weighted_loss(
             rendered_image.permute(1, 2, 0),  # (H,W,3)
             target_image.permute(1, 2, 0),    # (H,W,3)
-            latitudes if use_erp_weights else view["uniform_latitudes"],
+            latitudes if use_erp_weights else uniform,
             l1_weight=config.l1_weight,
             ssim_weight=config.ssim_weight,
+            **({"valid_mask": valid_mask} if valid_mask is not None else {}),
         )
         total_loss = total_loss + photo_loss
 
@@ -668,7 +709,9 @@ def train_gaussians(
             rendered_for_depth = rendered_depth
             while rendered_for_depth.dim() > target_depth.dim():
                 rendered_for_depth = rendered_for_depth.squeeze(0)
-            valid_depth = target_depth > 0
+            valid_depth = (target_depth > 0) & torch.isfinite(target_depth) & (_rendered_alpha > 0.05)
+            if valid_mask is not None:
+                valid_depth &= valid_mask
             if bool(valid_depth.any()):
                 diff = torch.abs(rendered_for_depth - target_depth)
                 if config.erp_distortion_weights and latitudes is not None:
@@ -681,9 +724,14 @@ def train_gaussians(
                     depth_loss = diff[valid_depth].mean()
                 total_loss = total_loss + config.depth_reg_weight * depth_loss
 
+        if view.get("track_weight", 0) > 0:
+            total_loss = total_loss + view["track_weight"] * track_depth_loss(
+                rendered_depth, _rendered_alpha, view["tracks"]
+            )
+
         # 4. D-Normal loss
         if config.d_normal_weight > 0:
-            dn_loss = d_normal_loss(rendered_depth, depth_weight=config.d_normal_weight)
+            dn_loss = d_normal_loss(rendered_depth, depth_weight=1.0)
             if torch.isfinite(dn_loss):
                 total_loss = total_loss + config.d_normal_weight * dn_loss
 
@@ -693,6 +741,8 @@ def train_gaussians(
         # the first bad iteration and the run can never recover.
         if not torch.isfinite(total_loss):
             optimizer.zero_grad(set_to_none=True)
+            if run_id:
+                raise FloatingPointError(f"Non-finite loss at iteration {iteration}")
             nan_skips += 1
             if nan_skips <= 5 or nan_skips % 100 == 0:
                 logger.warning(
@@ -721,6 +771,7 @@ def train_gaussians(
             and iteration % config.densify_every == 0
         ):
             with torch.no_grad():
+                rows: list[Tensor] = []
                 positions, scales, rotations, opacities, colors, n_clone, n_split = (
                     _densify_by_gradient(
                         positions, scales, rotations, opacities, colors,
@@ -728,12 +779,13 @@ def train_gaussians(
                         grad_threshold=config.densify_grad_threshold,
                         split_scale=config.densify_percent_dense * scene_extent,
                         max_gaussians=config.max_gaussians,
+                        surviving_rows=rows,
                         iteration=iteration,
                     )
                 )
                 if n_clone or n_split:
                     _update_optimizer(
-                        optimizer, positions, scales, rotations, opacities, colors,
+                        optimizer, positions, scales, rotations, opacities, colors, rows=rows[0],
                     )
                 grad_accum = torch.zeros(positions.shape[0], device=positions.device)
                 grad_count = torch.zeros(positions.shape[0], device=positions.device)
@@ -742,18 +794,13 @@ def train_gaussians(
                     torch.cuda.empty_cache()
 
         # ---- Pruning ----
-        if iteration > 0 and iteration % config.prune_every == 0:
+        if config.prune_every > 0 and iteration > 0 and iteration % config.prune_every == 0:
             with torch.no_grad():
                 # Densification earlier in this iteration may have changed the
                 # parameter count, so recompute activated tensors from the
                 # current raw parameters before building the pruning mask.
                 current_opacities_activated = torch.sigmoid(opacities)
                 current_scales_activated = torch.exp(scales).clamp(max=10.0)
-
-                # Compute PSNR for recovery check
-                with torch.no_grad():
-                    mse = ((rendered_image - target_image) ** 2).mean()
-                    current_psnr = 10 * torch.log10(1.0 / (mse + 1e-8)).item()
 
                 # Prune - get keep_mask from rap_prune (positions/scales/opacities returned are activated, ignore them)
                 _, _, _, keep_mask = rap_prune(
@@ -762,49 +809,24 @@ def train_gaussians(
                     max_scale_ratio=config.prune_max_scale_ratio,
                 )
 
-                # Store pruned for potential recovery
-                pruned_positions = positions[~keep_mask]
-                if pruned_positions.shape[0] > 0:
-                    pruning_buffer.store(
-                        pruned_positions,
-                        scales[~keep_mask],
-                        rotations[~keep_mask],
-                        opacities[~keep_mask],
-                        colors[~keep_mask],
-                        step=iteration,
-                    )
-
-                # Apply mask to all raw parameters
-                positions = positions[keep_mask]
-                scales = scales[keep_mask]
-                rotations = rotations[keep_mask]
-                opacities = opacities[keep_mask]
-                colors = colors[keep_mask]
-                grad_accum = grad_accum[keep_mask]
-                grad_count = grad_count[keep_mask]
-
-                # Check recovery
-                recovered = pruning_buffer.recover_if_needed(
-                    current_psnr, prev_psnr, threshold=0.1,
-                )
-                if recovered is not None:
-                    r_pos, r_scl, r_rot, r_opa, r_col = recovered
-                    positions = torch.cat([positions, r_pos])
-                    scales = torch.cat([scales, r_scl])
-                    rotations = torch.cat([rotations, r_rot])
-                    opacities = torch.cat([opacities, r_opa])
-                    colors = torch.cat([colors, r_col])
-                    pad = torch.zeros(r_pos.shape[0], device=grad_accum.device)
-                    grad_accum = torch.cat([grad_accum, pad])
-                    grad_count = torch.cat([grad_count, pad])
-
-                pruning_buffer.clear_old(iteration)
-                _update_optimizer(optimizer, positions, scales, rotations, opacities, colors)
-                if positions.is_cuda:
-                    torch.cuda.empty_cache()
-
-                prev_psnr = current_psnr
-                n_gaussians = positions.shape[0]
+                if bool(keep_mask.any()) and not bool(keep_mask.all()):
+                    # Compare exactly the same cameras and post-step parameters.
+                    # Reject harmful pruning before changing tensors or Adam state.
+                    params = (positions, scales, rotations, opacities, colors)
+                    kept = tuple(p[keep_mask] for p in params)
+                    sample = [training_views[i] for i in sorted({
+                        0, len(training_views) // 2, len(training_views) - 1
+                    })]
+                    before = _fixed_psnr(params, sample, active_sh_degree)
+                    after = _fixed_psnr(kept, sample, active_sh_degree)
+                    if after >= before - 0.1:
+                        positions, scales, rotations, opacities, colors = kept
+                        grad_accum, grad_count = grad_accum[keep_mask], grad_count[keep_mask]
+                        _update_optimizer(optimizer, *kept, rows=keep_mask.nonzero().flatten())
+                        n_gaussians = len(positions)
+                    else:
+                        logger.info("Prune rejected on fixed views (%.2f -> %.2f dB)", before, after)
+                    del params, kept
 
         # ---- Opacity reset ----
         # Only reset while densification is still running. A reset lowers
@@ -831,6 +853,7 @@ def train_gaussians(
                 reset_logit = torch.logit(clamped.clamp(1e-6, 1 - 1e-6))
                 n_lowered = int((activated > reset_value).sum())
                 opacities.copy_(reset_logit)
+                optimizer.state.pop(opacities, None)
                 if opacities.is_cuda:
                     torch.cuda.empty_cache()
                 logger.info(
@@ -842,7 +865,23 @@ def train_gaussians(
                 )
 
         # ---- Checkpointing ----
-        if (
+        if state_path and config.checkpoint_every > 0 and (
+            (iteration + 1) % config.checkpoint_every == 0 or iteration + 1 == config.iterations
+        ):
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = state_path.with_suffix(".pt.tmp")
+            torch.save({
+                "version": 3, "run_id": run_id, "next_step": iteration + 1,
+                "params": {g["name"]: g["params"][0].detach() for g in optimizer.param_groups},
+                "optimizer": optimizer.state_dict(),
+                "grad_accum": grad_accum, "grad_count": grad_count, "scene_extent": scene_extent,
+                "cpu_rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state(positions.device) if positions.is_cuda else None,
+            }, temp)
+            temp.replace(state_path)
+            logger.info("Saved resumable checkpoint at step %d", iteration + 1)
+        elif (
+            state_path is None and
             checkpoint_dir is not None
             and config.checkpoint_every > 0
             and iteration > 0
@@ -874,7 +913,7 @@ def train_gaussians(
     elapsed = time.time() - start_time
     logger.info(
         "Training complete: %d Gaussians, %.2fs, %.1f it/s",
-        n_gaussians, elapsed, config.iterations / max(elapsed, 0.001),
+        n_gaussians, elapsed, (config.iterations - start_iteration) / max(elapsed, 0.001),
     )
 
     # Drop any Gaussian whose parameters went non-finite. Densification can
@@ -948,8 +987,7 @@ def _save_checkpoint(
         ckpt_path,
         positions=positions.detach().cpu().numpy(),
         colors=colors_np,
-        # Checkpoints follow the 3DGS PLY convention (activated opacity/scale),
-        # so they can be opened directly in a viewer.
+        # Legacy snapshots use the internal activated opacity/scale convention.
         opacities=torch.sigmoid(opacities).detach().cpu().numpy(),
         scales=torch.exp(scales).detach().cpu().numpy(),
         rotations=rotations.detach().cpu().numpy(),
@@ -1041,6 +1079,7 @@ def _densify_by_gradient(
     split_scale: float,
     max_gaussians: int,
     iteration: int,
+    surviving_rows: list[Tensor] | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, int, int]:
     """Clone or split Gaussians whose average screen-space gradient is high.
 
@@ -1102,6 +1141,8 @@ def _densify_by_gradient(
         )
     clone_mask = candidates & is_small
     split_mask = candidates & ~is_small
+    if surviving_rows is not None:
+        surviving_rows.append((~split_mask).nonzero().flatten())
     n_clone = int(clone_mask.sum())
     n_split = int(split_mask.sum())
 
@@ -1139,6 +1180,32 @@ def _densify_by_gradient(
     )
 
 
+def _target_rgb(view: dict, device: str | torch.device) -> Tensor:
+    """Upload a single view, preserving already normalized floating point inputs."""
+    image = view["target_image"].to(device)
+    return image.float().div_(255) if image.dtype == torch.uint8 else image
+
+
+@torch.no_grad()
+def _fixed_psnr(params: tuple[Tensor, ...], sample: list[dict], degree: int) -> float:
+    """Score the same evenly spaced training views on both sides of a proposed prune."""
+    pos, scales, rot, opacity, colors = params
+    scores = []
+    for view in sample:
+        image, _, _ = render_gaussians(
+            means=pos, scales=scales.exp().clamp(max=10), quats=rot,
+            opacities=opacity.sigmoid(), colors=colors, sh_degree=degree,
+            viewmat=view["viewmat"].to(pos.device), K=view.get("K"),
+            image_width=view["width"], image_height=view["height"], fov=view["fov"],
+        )
+        error = (image.clamp(0, 1) - _target_rgb(view, pos.device)).square()
+        if "valid_mask" in view:
+            error = error[:, view["valid_mask"].to(pos.device)]
+        mse = error.mean()
+        scores.append(-10 * torch.log10(mse.clamp_min(1e-10)))
+    return float(torch.stack(scores).mean())
+
+
 def _update_optimizer(
     optimizer: Adam,
     positions: Tensor,
@@ -1146,38 +1213,28 @@ def _update_optimizer(
     rotations: Tensor,
     opacities: Tensor,
     colors: Tensor,
+    *,
+    rows: Tensor | None = None,
 ) -> None:
-    """Update optimizer parameter groups after tensor size changes.
-
-    When densification or pruning changes the number of Gaussians,
-    the optimizer needs new parameter references.
-    """
-    # Adam keys its state by tensor object. Replaced tensors would otherwise
-    # keep their (now orphaned) moment buffers alive for the rest of the run.
+    """Reindex moments for retained points and zero only new rows or SH bands."""
     replacements = {
-        "positions": positions,
-        "opacities": opacities,
-        "scales": scales,
-        "rotations": rotations,
-        "colors": colors,
+        "positions": positions, "opacities": opacities, "scales": scales,
+        "rotations": rotations, "colors": colors,
     }
     for group in optimizer.param_groups:
-        new_param = replacements.get(group.get("name", ""))
-        for old_param in group["params"]:
-            if new_param is not None and old_param is not new_param:
-                optimizer.state.pop(old_param, None)
-
-    # Find which param group each belongs to by name
-    for group in optimizer.param_groups:
-        name = group.get("name", "")
-        if name == "positions" and positions is not None:
-            group["params"] = [positions.requires_grad_(True)]
-        elif name == "opacities" and opacities is not None:
-            group["params"] = [opacities.requires_grad_(True)]
-        elif name == "scales" and scales is not None:
-            group["params"] = [scales.requires_grad_(True)]
-        elif name == "rotations" and rotations is not None:
-            group["params"] = [rotations.requires_grad_(True)]
-        elif name == "colors" and colors is not None:
-            group["params"] = [colors.requires_grad_(True)]
-
+        old = group["params"][0]
+        new = replacements[group["name"]]
+        if old is new:
+            continue
+        group["params"] = [new.requires_grad_(True)]
+        state = optimizer.state.pop(old, None)
+        if not state:
+            continue
+        for key, value in state.items():
+            if not isinstance(value, Tensor) or value.ndim == 0:
+                continue
+            selected = value if rows is None else value.index_select(0, rows)
+            padded = torch.zeros_like(new)
+            padded[tuple(slice(0, n) for n in selected.shape)] = selected
+            state[key] = padded
+        optimizer.state[new] = state

@@ -15,6 +15,8 @@ class Stage01Config(BaseModel):
     """Stage 1: Video Ingestion & Frame Selection."""
 
     input_fps: int = Field(default=5, description="Frame extraction framerate")
+    start_seconds: float = Field(default=0.0, ge=0)
+    duration_seconds: float | None = Field(default=None, gt=0)
     chunk_size: int = Field(default=30, description="Frames per chunk for sharpness selection")
     min_luminance: float = Field(default=10.0, description="Discard frames darker than this")
     max_luminance: float = Field(default=245.0, description="Discard frames brighter than this")
@@ -108,6 +110,7 @@ class Stage03Config(BaseModel):
         default="all",
         description="How broadly to connect panorama-rig cameras across time",
     )
+    force_rig_backend: bool = Field(default=False, description="Require rig-aware pycolmap without an environment switch")
     panorama_use_match_list: bool = Field(
         default=False,
         description="Whether panorama-rig datasets should restrict retrieval to an explicit allowed-pairs list",
@@ -424,6 +427,86 @@ class Stage08Config(BaseModel):
     extract_mesh: bool = Field(default=False, description="Poisson mesh for navigation")
 
 
+class VideoSamplingConfig(BaseModel, extra="forbid"):
+    """Additional source frames for long gaps between calibrated panorama poses."""
+
+    video: Path
+    spacing_ratio: float = Field(default=0.03, gt=0)
+    max_frames: int = Field(default=48, ge=1)
+    reserve_indices: list[int] = Field(default_factory=list)
+    min_inliers: int = Field(default=60, ge=12)
+
+
+class GeometryConfig(BaseModel, extra="forbid"):
+    """Training-only coverage and multiview geometry for a completed RGB refinement."""
+
+    extra_frames: int = Field(default=0, ge=0, le=128)
+    angular_gap_deg: float = Field(default=3.0, gt=0)
+    baseline_ratio: float = Field(default=0.02, gt=0)
+    reserve_indices: list[int] = Field(default_factory=list)
+    depth_seeds: int = Field(default=0, ge=0)
+    depth_weight: float = Field(default=0, ge=0)
+    filter_floaters: bool = False
+    retry_turns: bool = False
+    training_clearance_ratio: float = Field(default=0.0, ge=0, le=0.2)
+
+
+class ExtensionConfig(BaseModel, extra="forbid"):
+    """A second, overlapping panorama reconstruction tied to a fixed V3.3 scene."""
+
+    dataset: Path
+    indices: list[int] = Field(min_length=5)
+    reserve_indices: list[int] = Field(default_factory=list)
+    registration_width: int = Field(default=320, ge=128, le=1024)
+    max_seeds: int = Field(default=70000, ge=0)
+    update_overlap: bool = True
+    fixed_anchors: list[int] = Field(default_factory=list)
+    refit_tracks: bool = False
+    continue_from: Path | None = None
+    extra_frames: int = Field(default=0, ge=0, le=128)
+    training_clearance_ratio: float = Field(default=0.0, ge=0, le=0.2)
+    max_alignment_ratio: float = Field(default=0.025, gt=0, le=0.1)
+
+
+class RefinementConfig(BaseModel, extra="forbid"):
+    """Fine-tune a completed calibrated V3 run with the same training split."""
+
+    parent: Path
+    geometry: GeometryConfig | None = None
+    extension: ExtensionConfig | None = None
+    crop_width: int | None = Field(default=None, ge=32, le=2048)
+    refine_poses: bool = False
+    lr_scale: float = Field(default=0.35, gt=0, le=1)
+
+
+class V3Config(BaseModel, extra="forbid"):
+    """Settings for the sparse, camera-consistent training pipeline."""
+
+    max_width: int = Field(default=640, ge=16)
+    seed: int = Field(default=42, ge=0)
+    seed_limit: int = Field(default=75000, ge=4)
+    max_track_error: float = Field(default=3.0, gt=0)
+    min_track_frames: int = Field(default=2, ge=2)
+    holdout_every: int = Field(default=10, ge=2)
+    holdout_frames: list[str] = Field(default_factory=list)
+    exclude_frames: list[str] = Field(default_factory=list)
+    jump_factor: float = Field(default=12.0, gt=1)
+    cut_threshold: float = Field(default=55.0, ge=0, le=255)
+    shot: int | None = Field(default=None, ge=1)
+    depth_weight: float = Field(default=0.0, ge=0)
+    video_sampling: VideoSamplingConfig | None = None
+    refinement: RefinementConfig | None = None
+    use_masks: bool = Field(default=False, description="Apply the saved Stage 2 masks")
+    motion_threshold_px: float = Field(default=0, ge=0, description="Flow outlier threshold, 0 disables")
+    export_clearance_ratio: float = Field(
+        default=0.0, ge=0, le=0.25,
+        description="Exclude splats inside this fraction of the training trajectory radius",
+    )
+    max_export_drop_db: float = Field(default=0.5, ge=0)
+    min_psnr_db: float | None = Field(default=None, gt=0)
+    max_seed_scale: float = Field(default=0.20, ge=0.002)
+
+
 class SphereForgeConfig(BaseModel):
     """Top-level SphereForge configuration."""
 
@@ -439,6 +522,7 @@ class SphereForgeConfig(BaseModel):
         "Stages 2, 4, 5 use this when > 1.",
     )
 
+    v3: V3Config | None = None
     stage01: Stage01Config = Field(default_factory=Stage01Config)
     stage02: Stage02Config = Field(default_factory=Stage02Config)
     stage03: Stage03Config = Field(default_factory=Stage03Config)

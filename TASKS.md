@@ -192,7 +192,19 @@ Each task is the smallest independently assignable unit. Dependencies reference 
 
 ---
 
-## Summary
+## SphereForge V3
+
+| ID | Status | Task | Dependencies |
+|---|---|---|---|
+| T9.1 | DONE | Implement the sparse RGB pipeline, shared scene and camera checks, bounded training and resume, 360 geometry fixes, export evaluation and regression tests | T0.2, T0.3, T0.5, T0.6, T1.7, T2.12, T3.7, T4.7, T5.13, T6.13, T7.14, T8.9 |
+| T9.2 | DONE | Improve fast-motion reconstruction with training masks and measured camera spacing. Compare with T9.1 on held-out and unseen video frames. | T9.1 |
+| T9.3 | DONE | Refine calibrated training poses, train from higher-resolution source pixels and compare restored exports on identical video holdouts. | T9.2 |
+| T9.4 | DONE | Improve geometry and camera coverage, measure off-path and temporal consistency and render a comparison walkthrough. | T9.3 |
+| T9.5 | DONE | V3.4 extend the rigid camera path through the doorway, register the rapid turn and validate both the original and new footage. | T9.4 |
+| T9.6 | DONE | V3.5 rebuild the second turn from local tracks, compare at fixed cameras and gate integration on depth and image quality. | T9.5 |
+| T9.7 | DONE | V3.6 verify cross-section alignment, measure foreground conflicts and combine the independently trained scenes with new video checks. | T9.6 |
+
+## V2 Summary
 
 ### By Stage
 

@@ -1,0 +1,20 @@
+# Geometry comes from the completed V3.4 refit. No checkpoint weights are imported.
+data_dir: data/v3/indoor_local
+v3:
+  max_width: 512
+  max_seed_scale: 0.65
+  export_clearance_ratio: 0.05
+  min_psnr_db: 22
+stage02:
+  projection_layout: panorama_rig
+stage06:
+  iterations: 8400
+  densify_until_iter: 5550
+  densify_every: 150
+  max_gaussians: 420000
+  checkpoint_every: 1400
+  prune_every: 1400
+stage08:
+  compact_box_culling: false
+  min_opacity: 0.01
+  export_format: [ply, html]

@@ -106,7 +106,7 @@ def parse_images_txt(path: Path) -> dict[int, dict]:
             continue
 
         # First line: image header
-        header = lines[i].split()
+        header = lines[i].split(maxsplit=9)
         if len(header) < 10:
             raise ValueError(f"Invalid images.txt line {i + 1}: {lines[i]}")
         image_id = int(header[0])
@@ -117,6 +117,7 @@ def parse_images_txt(path: Path) -> dict[int, dict]:
 
         # Second line: 2D point data (may be blank)
         point3d_ids: list[int] = []
+        xy: list[tuple[float, float]] = []
         if i + 1 < len(lines) and lines[i + 1]:
             pts_line = lines[i + 1].split()
             # Points are triples: x y point3D_id
@@ -125,6 +126,7 @@ def parse_images_txt(path: Path) -> dict[int, dict]:
                 pid = int(pts_line[j * 3 + 2])
                 if pid != -1:
                     point3d_ids.append(pid)
+                    xy.append((float(pts_line[j * 3]), float(pts_line[j * 3 + 1])))
 
         images[image_id] = {
             "name": name,
@@ -137,6 +139,7 @@ def parse_images_txt(path: Path) -> dict[int, dict]:
             "tz": tz,
             "camera_id": camera_id,
             "point3D_ids": point3d_ids,
+            "xy": xy,
         }
         i += 2
 
@@ -240,7 +243,10 @@ def write_images_txt(path: Path, images: dict[int, dict]) -> None:
                 f"{img['tx']:.6f} {img['ty']:.6f} {img['tz']:.6f} "
                 f"{img['camera_id']} {img['name']}\n"
             )
-            f.write("\n")  # Empty line for point observations
+            pairs = zip(img.get("xy", ()), img.get("point3D_ids", ()), strict=True)
+            if "xy" in img:
+                f.write(" ".join(f"{x:.17g} {y:.17g} {pid}" for (x, y), pid in pairs))
+            f.write("\n")
 
     logger.debug("Wrote %d images to %s", len(images), path)
 
@@ -445,13 +451,14 @@ def _read_images_binary(path: Path) -> dict[int, dict]:
             name = _read_string_binary(f)
             num_points2D = struct.unpack("<Q", f.read(8))[0]
 
-            # Read all point data at once: x y point3D_id per point
-            point3d_ids: list[int] = []
-            if num_points2D > 0:
-                struct.unpack(f"<{num_points2D * 2}d", f.read(16 * num_points2D))
-                point3d_raw = struct.unpack(f"<{num_points2D}q", f.read(8 * num_points2D))
-                point3d_ids = [int(p) for p in point3d_raw if int(p) != -1]
-
+            # Each observation is a contiguous double, double, int64 triple.
+            observations = np.fromfile(
+                f, dtype=[("x", "<f8"), ("y", "<f8"), ("id", "<i8")], count=num_points2D
+            )
+            if len(observations) != num_points2D:
+                raise ValueError(f"Truncated observation list for {name}")
+            selected = np.flatnonzero(observations["id"] != -1)
+            matched = observations[selected]
             images[image_id] = {
                 "name": name,
                 "qw": qw,
@@ -462,7 +469,9 @@ def _read_images_binary(path: Path) -> dict[int, dict]:
                 "ty": ty,
                 "tz": tz,
                 "camera_id": camera_id,
-                "point3D_ids": point3d_ids,
+                "point3D_ids": matched["id"].tolist(),
+                "point2D_indices": selected,
+                "xy": np.column_stack((matched["x"], matched["y"])),
             }
     logger.debug("Read %d images from binary %s", len(images), path)
     return images

@@ -1,0 +1,15 @@
+# Evaluation only. Pass this to validate-video on the original prepared run.
+v3:
+  max_width: 384
+  video_sampling:
+    video: data/raw/anitkabir_360_walkthrough_2x1.mp4
+    spacing_ratio: 0.03
+    max_frames: 48
+    reserve_indices: [1665, 1688, 1740, 1830, 1958, 2020, 2035, 2044, 2059, 2074, 2089, 2105, 2135, 2185, 2235, 2255]
+stage01:
+  input_fps: 6
+  start_seconds: 59.5
+  duration_seconds: 7
+  chunk_size: 1
+  min_luminance: 5
+  max_luminance: 250

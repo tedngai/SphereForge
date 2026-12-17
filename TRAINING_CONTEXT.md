@@ -1387,3 +1387,511 @@ shorter path reconstructs badly from perspective views.
 - Monocular metric depth has a median error of 0.29 m (8.8%) against ray-cast
   ground truth, which bounds perspective scene accuracy. The camera path is
   much more accurate than the depth.
+
+## 2026-12-13 - V3 calibrated training and evaluation (T9.1)
+
+See V3.md for the PowerShell commands. All V3 outputs were written below data/v3. The
+previous data/real_corridor model and the existing V2 presets were left intact. These are
+local runs on the RTX 2000 Ada. Peak figures are allocated PyTorch tensors during the
+training and evaluation process, excluding other GPU use, CUDA context and host RAM.
+
+| Input | Training views | Test views | Steps | Seeds | Exported splats | PSNR before / after export | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| corridor, 640 x 360 | 106 | 12 | 3,500 | 9,538 | 63,389 | 32.32 / 32.46 | 136.4 |
+| indoor_pilot, 2 fps | 144 | 24 | 6,000 | 12,266 | 239,527 | 17.40 / 17.41 | 332.6 |
+| indoor_dense/baseline, 6 fps | 480 | 24 | 12,000 | 46,509 | 367,248 | 20.52 / 20.52 | 727.0 |
+| indoor_dense, same checkpoint with 5% path clearance | 480 | 24 | 12,000 | 46,509 | 364,198 | 20.52 / 23.08 | 727.0 |
+
+- Corridor selected sparse/1 (120 images) over sparse/0 (13). Frames 102 and 103 were
+  excluded by the returning pose jump rule. The 3,500-step training loop took 44.52 s.
+  The 12 test images were withheld from color sampling and optimization. The reconstruction
+  itself includes these images. Byte-identical final PLY after checkpoint restore.
+- 360 pilot used frames 120 through 133, generated a fresh 168-view rig in rig_check,
+  and held out 124 and 129. The 6 fps run extracted 42 frames from 59.5 through 66.5 s
+  of data/raw/anitkabir_360_walkthrough_2x1.mp4. Its frames 14 and 29 matched the pilot
+  holdouts byte for byte. Temporal matching used 12,000 image pairs, registered all
+  504 views and recovered 48,894 points. Both sampling and the training budget changed.
+- The 12,000-step loop took 168.52 s, excluding SfM and export. The original export's hash
+  matched after restore. The fast timestamp had conspicuous glare. Removing 3,050 splats
+  within 0.333 model units of the training trajectory improved it from 13.98 to 19.69 dB.
+  The slower timestamp fell from 27.06 to 26.47 dB. Those two timestamps were used for
+  tuning. The fast timestamp remains below the 22 dB preset threshold, especially around
+  moving visitors and doorways. The unfiltered run is preserved under indoor_dense/baseline.
+- Additional check in indoor_dense/validation/validation.json used 72 views of six unused
+  source panoramas. Zero-based video indices were 1504, 1524, 1558, 1583, 1616 and 1637.
+  Matched the neighboring PNGs against the 25 fps video and checked that none of the
+  six was among the 42 reconstructed frames. Interpolated centers linearly and rotations
+  by SLERP between adjacent training poses. Average PSNR was 24.30 dB before clearance
+  and 24.35 dB after. The weakest frame improved from 16.79 to 20.19 dB, while four
+  frames regressed. This check includes interpolation error. Keep clearance opt-in.
+- Next quality experiment should evaluate motion masking and more uniformly spaced
+  camera positions through the fast section with fresh test timestamps. Keep the pre-
+  and post-export comparisons. The current seven seconds do not establish full-video quality.
+
+## 2026-12-13 - V3.1 camera spacing and motion experiments (T9.2)
+
+All comparisons used the same seven seconds and 42 registered source panoramas from
+`data/v3/indoor_dense`. Frames 14 and 29 are tuning images included in the original
+geometry and withheld from color sampling and optimization. The last three columns
+below use 12 other panoramas absent from both reconstruction and training. Scores are
+means of per-camera PSNR in dB from the **exported** PLY. Higher is better.
+
+| Local directory in data/v3 | Steps | Clearance | Frame 14 | Frame 29 | Tuning mean | Slower 6 | Faster 6 | All 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| indoor_dense | 12,000 | 5% | 26.47 | 19.69 | 23.08 | 27.22 | 20.98 | 24.10 |
+| indoor_motion | 12,000 | 5% | 26.31 | 19.59 | 22.95 | 27.08 | 20.76 | 23.92 |
+| indoor_spacing | 12,000 | 5% | 25.76 | 25.52 | 25.64 | 26.00 | 22.47 | 24.23 |
+| indoor_unfiltered | 12,000 | 0% | 26.02 | 25.64 | 25.83 | 26.34 | 22.12 | 24.23 |
+| indoor_quality | 24,000 | 0% | 26.38 | 25.29 | 25.83 | 27.35 | 22.27 | 24.81 |
+| indoor_clearance | 24,000 | 5% | 26.09 | 25.26 | 25.67 | 26.93 | 22.86 | 24.90 |
+
+- The motion experiment masked 4,313,204 of 70,778,880 training pixels (6.1%) at 2.5 px.
+  That reduced eligible sparse seeds from 46,509 to 43,611. This flow-only experiment
+  lowered both averages. Keep it opt-in. The Ultralytics input contract was tested using a
+  mock. No learned detector ran on this video.
+- Spacing accepted 47 of 48 source panoramas (index 1575 rejected) and increased training
+  views from 480 to 1,044, preserving 46,509 seeds. Per added pose, 5,356 to 9,323 tracked
+  observations agreed within 2 px. The median of median reprojection errors was 1.36 px.
+  Every accepted addition was in the faster section. Poses are estimated from sparse tracks,
+  with no independent survey. The 12,000-step loop took 167.35 s. Restoring the completed
+  checkpoint into indoor_unfiltered reproduced 25.84 dB before export. Skipping clearance
+  retained 600 additional centers, taking the export from 365,551 to 366,151 splats.
+- The 24,000-step run used the same training views, 384 px crops, densification window and
+  400,000-splat limit as indoor_spacing. It used zero path clearance, like indoor_unfiltered.
+  The loop took 377.04 s, including a brief slowdown near step 20,000. Peak allocation
+  was 1024.2 MiB of PyTorch tensors. Export retained 346,024 splats. Before export the mean
+  was 25.84 dB. After inspecting a doorway artifact in the validation images, we
+  also evaluated a 5% clearance export of this checkpoint in indoor_clearance. The filter
+  removed 587 nearby centers. This last comparison is exploratory.
+- Validation used the original six unused frames plus 1512, 1537, 1562, 1574, 1595 and 1629.
+  The first six in time (1504 through 1562) are slower, with 0.012 to 0.014 model units
+  of camera travel per video frame. The last six (1574 through 1637) span 0.111 to 0.148.
+  All exports share the same interpolated poses. The 144 crops represent 12 timestamps
+  in one shot and include pose interpolation error. These results guided preset selection.
+  A different shot is needed to measure generalization.
+- Use indoor_clearance for this walkthrough. All six faster frames improved over indoor_dense,
+  gaining 1.88 dB on average. All six slower frames lost some detail (mean loss 0.29 dB).
+  Compared with indoor_quality, camera 03 at source index 1637 improved from 15.69 to
+  24.43 dB when filtering removed a bright veil over the doorway. Prefer indoor_quality
+  for the slower shots. Two panoramas remain below 22 dB on indoor_clearance (1574 and
+  1629). Moving visitors, reflections and fine edges still appear soft or ghosted.
+- See V3.md for reproducible commands. Open data/v3/benchmark_final/review.html for the paired
+  views and data/v3/benchmark_final/validation.json for the exact scores, frame pairs and hashes.
+
+## 2026-12-13 - V3.2 controlled refinement (T9.3)
+
+All three runs start independently from the same completed indoor_clearance checkpoint
+(step 24,000, 360,854 Gaussians before Stage 8). Each used the same original 40 training
+panoramas and 47 additions. The optimizer restarts at 35% of the original rates with
+exponential decay and one visit to each view per pass. We trained four passes (4,176
+steps) with a 500,000-splat cap, densification until step 2,100, SH degree 1 and 5% path
+clearance. The control includes these optimization and capacity changes. It cannot
+separate their effects. Only the detail and pose runs reproject the original video to
+640 px. Both have the same SHA-256 digest for the new targets.
+
+| Export | Splats | Tuning dB | Original 384 dB | 384 SSIM | Additional 640 dB | 640 SSIM |
+|---|---:|---:|---:|---:|---:|---:|
+| indoor_clearance | 345,437 | 25.67 | 24.897 | 0.7779 | 24.443 | 0.7901 |
+| indoor_control | 486,658 | 26.37 | 25.222 | 0.7866 | 24.634 | 0.7951 |
+| indoor_detail | 488,446 | 26.10 | 25.125 | 0.7844 | 24.917 | 0.8025 |
+| indoor_pose | 488,302 | 26.10 | 25.110 | 0.7842 | 24.913 | 0.8024 |
+
+- Tuning measures the same two registered panoramas. Each video comparison uses a
+  different set of 12 unregistered frames (144 views) outside every training run.
+  Camera interpolation uses only the original trajectory. Compare models within a column.
+  These seven seconds and interpolated camera poses cannot establish full-tour quality.
+- The new 640 px check uses zero-based video indices 1495, 1508, 1516, 1529, 1534, 1554,
+  1571, 1576, 1586, 1588, 1644 and 1648. Both reports include per-view and aggregate RGB SSIM.
+  See data/v3/refine_384 and data/v3/refine_640 for review.html and validation.json.
+- The pose run accepted 28 of 87 shared corrections, evenly split between original and
+  added panoramas. The median accepted rotation was 0.033 degrees. Mean absolute RGB
+  error over the four check sensors on accepted poses went from 0.03076 to 0.03056.
+  These are training views. Evaluation uses the unchanged calibration.
+- Use indoor_detail for larger renders. It won all 12 new 640 px panoramas and 11 of
+  12 original 384 px panoramas over V3.1. The control won the original benchmark by
+  0.097 dB over detail. Fitting poses changed the means by -0.015 and -0.004 dB versus
+  detail. Keep it optional. The weakest new frame (1648) still scores only 16.18 dB,
+  with strong ghosting near the bright entrance. Future work should test more coverage
+  near the end of the shot and inspect tracking through the doorway.
+- On the local RTX 2000 Ada the control, detail and pose loops took 162, 228 and 183 s.
+  Other work overlapped these runs. Peaks during training and scoring were 625, 698
+  and 699 MiB of allocated tensors. Host-side images, preprocessing, driver and other
+  processes are outside this measurement.
+- Compact-box culling spent 49 to 62 seconds removing zero Gaussians. Re-exporting
+  with it disabled gave byte-for-byte identical PLYs in all three cases. These new
+  presets disable that step. Opacity, scale and path filters remain active.
+  Restoring a copy of the 4,176-step pose checkpoint reproduced its scene manifest
+  and final PLY exactly. The CPU test also interrupts and restores partway through a pass.
+
+## 2026-12-15 - V3.3 camera coverage and geometry (T9.4)
+
+Use **indoor_recovery** for the recorded path. Compare **indoor_geometry** for sideways views.
+This is a modest improvement on the recorded path. Fine textures and the bright entrance still smear. The 640 px mean remains
+below 27 dB, the weakest frame below 22 dB and mean SSIM below 0.87. This seven-second
+example does not demonstrate generalization to another capture.
+
+All variants start at the completed indoor_detail checkpoint. The 2,208-step controls
+use 25% of the original learning rates without population growth during optimization.
+Only the continued control keeps the original 87 training panoramas. The motion sampler
+admitted source frames 1569, 1650 and 1651, rejecting 1575 and 1649. Each accepted
+panorama provides 12 views at 640 px. Neither video benchmark entered training.
+
+| Run | Export splats | Tuning dB | 384 dB | 384 SSIM | 384 worst dB | 640 dB | 640 SSIM | 640 worst dB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| indoor_detail | 488,446 | 26.100 | 25.125 | 0.7844 | 19.362 | 24.917 | 0.8025 | 16.181 |
+| indoor_continued | 488,127 | 26.102 | 25.159 | 0.7854 | 19.377 | 24.955 | 0.8036 | 16.197 |
+| indoor_coverage | 488,148 | 26.127 | 25.176 | 0.7852 | 19.382 | 24.967 | 0.8033 | 16.227 |
+| indoor_surface | 538,085 | 26.124 | 25.176 | 0.7851 | 19.385 | 24.966 | 0.8033 | 16.227 |
+| indoor_geometry | 537,491 | 26.121 | 25.160 | 0.7848 | 19.377 | 24.939 | 0.8025 | 16.211 |
+| indoor_guarded | 486,790 | 26.069 | 25.127 | 0.7847 | 19.363 | 24.900 | 0.8028 | 16.204 |
+| indoor_clean | 536,149 | 26.074 | 25.117 | 0.7842 | 19.363 | 24.881 | 0.8020 | 16.191 |
+| indoor_capacity | 539,069 | 26.158 | 25.195 | 0.7857 | 19.363 | 24.993 | 0.8041 | 16.220 |
+| indoor_recovery | 540,782 | 26.209 | 25.376 | 0.7862 | 19.387 | 25.227 | 0.8052 | 16.269 |
+| indoor_combined | 621,347 | 26.179 | 25.320 | 0.7853 | 19.357 | 25.170 | 0.8041 | 16.245 |
+
+- The surface and geometry runs used 159,035 verified training depths on 1,072
+  views and 50,000 extra seeds. The geometry run also used a 0.06 sparse depth
+  weight. Neither beat coverage on the fixed video checks. The guarded and clean
+  exports reuse the coverage and geometry checkpoints. Removing splats disputed at
+  three timestamps cost 0.35 and 0.32 dB on the training sample. Requiring six
+  timestamps removed 1,369 splats in each run and passed the 0.1 dB guard. Both
+  still lost held-out quality. Leave these options off for the recommended run.
+- Capacity and recovery each train for four passes at a 0.35 learning rate scale
+  with densification until step 2,100. Recovery also clears 1,143 splats in the
+  5% camera tube before training. Its export removed another 167 near the path.
+  Capacity removed 1,300 at export. The tuning losses on export were 0.051 dB
+  for recovery and 0.199 dB for capacity. Peak allocated GPU tensors for recovery
+  were 456 MiB. This excludes host memory and driver overhead.
+- Recovery improved all 12 of the 384 px panoramas and 11 of 12 at 640 px over
+  detail. At 640 px, the largest improvement was 0.712 dB at frame 1495. Frame
+  1644 fell by 0.040 dB. Each benchmark uses different source timestamps, with
+  144 views per report per model. See data/v3/v33_384 and data/v3/v33_640 for
+  review.html, validation.json, paired renders and export hashes.
+- The original camera path assumes constant speed from 1647 to 1652 during a
+  sharp slowdown. The separate data/v3/v33_trajectory diagnostic uses adjacent
+  training speeds and a closer anchor at 1650. For recovery, frame 1648 rises from
+  16.269 to 17.937 dB with the same PLY. The change reflects estimated camera
+  timing. The doorway remains visibly blurred. The next experiment should check
+  registration and coverage with a longer continuous segment past the entrance,
+  while preserving the two reserved video sets.
+
+- Combined applies the geometry seeds and loss to recovery, with the same four-pass
+  schedule. It initially cleared 1,154 splats. Training views and camera matrices
+  match recovery exactly and the depth observations match geometry by hash.
+  Combined trades 0.057 dB of 640 px PSNR versus recovery for lower side depth
+  disagreement. It exports 80,565 more splats. Keep recovery as the default for this clip.
+  See data/v3/v33_final_384 and data/v3/v33_final_640 for the new comparison,
+  which repeats the earlier detail, geometry and recovery measurements.
+  The other presets are unchanged.
+
+### Walkthrough and geometric consistency
+
+Open data/v3/SphereForge-v3.3.html locally to compare the three candidates.
+The videos and stability.json files are in data/v3/v33_walk, data/v3/v33_depth_walk
+and data/v3/v33_combined_walk. The camera paths are identical.
+The 172 frames at 25 fps span indices 1489 through 1660 in pano_camera05. These
+include training frames. The sideways view has no reference footage.
+
+| Run | Temporal MAE | Side coverage | Mean of frame median depth errors | Depth disagreement over 10% |
+|---|---:|---:|---:|---:|
+| indoor_detail | 6.668 | 94.87% | 4.95% | 22.60% |
+| indoor_recovery | 6.569 | 94.90% | 5.00% | 22.80% |
+| indoor_geometry | 6.643 | 95.14% | 4.70% | 21.20% |
+| indoor_combined | 6.607 | 95.47% | 4.79% | 21.88% |
+
+Temporal MAE is the mean absolute change of the signed RGB error between frames
+in 8-bit levels. The side camera moves 3% of the training radius. Depth checks
+use overlapping pixels with alpha at least 0.9 and include occlusions. Recovery
+improves temporal MAE, while its depth disagreement increases slightly. The
+geometry run fares better in this check, but side views have no independent reference.
+
+## V3.4 doorway extension
+
+The continuous shot reaches source index 2260 (90.40 s), before the cut around
+2268. Compared with V3.3, the path grows from 172 to 772 source frames. See
+V3.md for the presets, order of operations and validation commands.
+
+### Registration and training
+
+- The Turn control retries the original PnP fit from neighboring camera speeds.
+  It recovers 1649 with 16,035 inliers and 0.61 px median reprojection error.
+  Frame 1575 still fails. On the same Recovery PLY, the Turn trajectory raises
+  frame 1648 from 16.269 to 18.820 dB. The Turn PLY scores 18.911 on that path.
+  Most of this difference comes from camera interpolation.
+- The independent extension registered every requested panorama (51 x 12 views
+  at 320 px). A direct similarity fit was unreliable. Bundle adjustment on the
+  local rig fixes seven original training poses and checks four other overlap
+  poses independently. The first solver hit its iteration limit with a usable
+  solution. The second fit removed 858 tracks before the new solve and 15 after.
+  The retained 46,380 points have 275,315 observations. Median reprojection
+  error is 0.637 px and p90 is 2.527 px. The four free poses have 0.50% RMS
+  center error relative to the overlap span, at most 0.93% and 0.262 degrees.
+  These are overlap checks, with no independent position reference at the far end.
+- Doorway starts from Recovery, adds 42,695 supported seeds, clears 1,324 splats
+  along the training path and accepts 15 of 24 extra tracked poses. Training
+  uses 1,716 views for 10,944 steps. Refit starts from that completed checkpoint
+  with the corrected poses, no second injection of seeds, and 26 of 40 extra
+  tracked poses. It clears 920 splats and trains 4,800 steps on 1,848 views.
+  Both runs use 640 px source crops. The export clearance stays at 0.2663 scene
+  units. Peak allocated training tensors were 712 and 743 MiB respectively.
+- The laptop limited GPU clocks to 210 MHz during the first run. Concurrent GPU
+  rendering caused a further severe slowdown. Run training, GPU tests and
+  validation in series. Rebuilding the first run from disk reproduced its
+  fingerprint, seed count and a matching resumable checkpoint at step 3,648.
+
+### Results on the exported PLYs
+
+The two fixed tests use different sets of 12 withheld panoramas each. The new
+16 panoramas use a shared path interpolated from the Refit training cameras.
+Each panorama contributes 12 unmasked views. Recovery must extrapolate on the
+new segment. All 40 timestamps were excluded from training and registration.
+
+| Run | Splats | Fixed 384 px dB | Fixed 640 px dB | Fixed 640 SSIM | New 640 px dB | New SSIM |
+|---|---:|---:|---:|---:|---:|---:|
+| Recovery | 540,782 | 25.376 | 25.227 | 0.8052 | 13.180 | 0.5399 |
+| Turn | 540,054 | 25.371 | 25.253 | 0.8051 | n/a | n/a |
+| Doorway | 602,028 | 25.094 | 24.899 | 0.8024 | 18.293 | 0.6864 |
+| Refit | 627,621 | 25.125 | 24.950 | 0.8027 | 18.897 | 0.6974 |
+
+Keep Recovery for the short scene. Turn has a small advantage at 640 px and
+almost identical average performance at 384 px. Use Refit to inspect the longer
+route. It improves 15 of 16 new panoramas over Doorway, yet it still blurs the
+second turn and the railings near the end. Mean alpha coverage at the 0.9
+threshold is 94.2% on the added frames. Even with 97.9% coverage, frame 2074
+scores only 14.54 dB. Coverage alone does not establish geometric accuracy.
+
+### Registered depth and movement
+
+The first pass produced some invalid depths with very large sentinel errors.
+The raw mean in anchored/fit.json includes those values. The seed and tracking
+filters ignore those points. Use the refitted model for depth checks. Its
+mean retained track error is 0.942 px. On the original 640 px path the Refit
+export scores 16.343 dB at 1648. On the denser Refit path it scores 18.911 dB,
+compared with 18.770 dB for Recovery on the same denser path.
+
+The check-extension command compared all 612 registered training images at
+320 px with the Refit export. Each row averages the panorama measurements.
+Depth error is the mean of median absolute relative errors for visible features
+tracked over at least three timestamps. The near and far columns count expected
+depths more than 20% closer or farther than the feature. The sparse rig is a
+consistency check. Some features can be occluded.
+
+| Source indices | Panoramas | Training dB | Depth error | Near | Far |
+|---|---:|---:|---:|---:|---:|
+| 1618-1660 | 14 | 23.83 | 18.4% | 39.4% | 5.5% |
+| 1669-2037 | 16 | 20.62 | 29.7% | 65.9% | 5.2% |
+| 2042-2108 | 14 | 17.26 | 68.2% | 91.8% | 1.7% |
+| 2123-2260 | 7 | 19.35 | 48.5% | 82.7% | 0.8% |
+
+The poor fit on registered frames rules out interpolation as the only cause.
+Next, isolate the second turn in a local training run using the refitted sparse
+points. Compare depth and appearance with and without the inherited splats at
+identical cameras before merging. Keep the current withheld timestamps excluded.
+
+Open data/v3/SphereForge-v3.4.html to inspect both videos and their four comparison
+pages. The walkthrough includes training images. The lateral shift is 3% of the
+longer path radius, so compare only within this run. Over frames 1661-2260 the
+temporal MAE fell from 9.496 to 7.858 and shifted coverage rose from 80.31% to
+94.54%. Shifted depth disagreement rose from 32.06% to 34.18%. On the original
+172 frames temporal MAE rose from 6.515 to 6.954. See v34_walk/stability.json
+and v34_tracks.json for the per-frame measurements.
+
+## 2026-12-16 V3.5 local reconstruction of the second turn
+
+### What changed
+
+All four trials retain the V3.4 Refit calibration and fixed evaluation cameras.
+See V3.md for the exact commands. In each run, scene.json lists the original
+camera path for comparison and local.fit_indices identifies the actual fit.
+Use the standard export/final.ply in each run directory.
+
+- Local and Guided each started from 46,380 sparse points and 77 panoramas
+  (51 registered, 26 tracked). Each used 8,400 steps at 512 px. Guided added
+  123,802 sparse depth observations with a weight of 0.12. Both used the same
+  training pixels, seed and pose selection. Neither inherited trained splats.
+- Joint began with 91,204 distinct seeds from both sparse clouds and trained
+  154 panoramas for 18,500 steps. It retained the Guided depth term. This
+  tests whether a single model can cover both sections.
+- Fine loaded the final Joint checkpoint, cleared 1,169 splats from the camera
+  path, and trained for six passes (11,088 steps) over 1,848 views at 640 px.
+  It used a fresh optimizer, a learning rate multiplier of 0.45 and 123,953
+  depth observations at weight 0.18. These simultaneous changes prevent
+  attributing the improvement to resolution alone. Peak training tensors
+  were 638 MiB. The GPU throttled to 210 MHz near the end of Fine.
+- Rebuilt Fine's training inputs and verified its exact run ID on the resume
+  path. All four checkpoints match the completed step and population counts.
+
+### Model selection
+
+The first three video tests retain the 40 source timestamps from V3.4. Each
+panorama contributes 12 views. The added section uses 16 panoramas at 640 px,
+including five at the turn. The original section has two separate sets of 12.
+
+| Model | Splats | Added dB | SSIM | Turn dB | 2074 dB | Turn depth error | Too close |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Refit | 627,621 | 18.897 | 0.6974 | 16.406 | 14.537 | 68.7% | 92.5% |
+| Local | 202,313 | 21.090 | 0.7405 | 18.390 | 16.903 | 56.9% | 79.3% |
+| Guided | 274,150 | 21.641 | 0.7474 | 19.989 | 19.931 | 16.3% | 34.9% |
+| Joint | 382,722 | 20.503 | 0.7258 | 17.871 | 15.259 | 32.6% | 56.0% |
+| Fine | 530,213 | 21.167 | 0.7387 | 18.237 | 15.062 | 31.3% | 56.5% |
+
+The last two columns use v35_fine_paired.json. At 14 registered panoramas
+between 2042 and 2108, 4,478 of 4,724 test observations were visible
+in all five exports at alpha of at least 0.9. These feature IDs were excluded
+from depth supervision but contributed to calibration and seeding. Error
+averages the median absolute relative error at each panorama. Too close is
+the average fraction more than 20% nearer than the tracked point. Depth
+is a consistency test in reconstructed units. The separate *_tracks.json
+reports include observations used for supervision.
+
+| Model | Original 384 px dB | Original 640 px dB | Original 640 SSIM |
+|---|---:|---:|---:|
+| Refit | 25.125 | 24.950 | 0.8027 |
+| Joint | 23.070 | 22.815 | 0.7654 |
+| Fine | 23.754 | 23.491 | 0.7792 |
+
+Both Fine and Guided beat Refit on all 16 added panoramas. The combined
+model still loses the columns at 2074 and 2089, where Guided better preserves
+the large openings. Reflections, small doorways and barriers remain blurry.
+Fine beats Refit on only two of twelve original 640 px panoramas and one of
+twelve at 384 px. Keep the existing short-route models and retain Guided for
+the added section. Fine is the V3.5 single-PLY candidate for inspection.
+
+### Additional video check
+
+These 20 additional timestamps are disjoint from training, registration and
+the three earlier tests. The selection of Fine and Guided preceded this check.
+All exports use the same refitted trajectory at 640 px. Camera interpolation
+error remains. Ignore Guided's earlier frames in the raw validation report.
+They lie outside its intended section.
+
+| Model | Original 8 dB | Added 12 dB | Turn 5 dB | Overall 20 dB |
+|---|---:|---:|---:|---:|
+| Refit | 26.786 | 18.248 | 16.773 | 21.663 |
+| Guided | n/a | 21.568 | 20.931 | n/a |
+| Fine | 25.658 | 20.878 | 19.033 | 22.790 |
+
+On the extra test, both candidates improve all 12 later panoramas over
+Refit. At 2076, Guided scores 20.48 dB, Fine 15.79 dB and Refit 15.06 dB.
+Use data/v3/SphereForge-v3.5.html for the aligned images and both pairs
+of video comparisons.
+
+### Movement and remaining issues
+
+The short walkthrough compares Fine and Guided on frames 2000 through
+2150 using camera 05. Temporal MAE falls from 13.612 to 10.964 in 8-bit
+levels. Sideways depth disagreement falls from 44.82% to 37.50% and
+side coverage falls slightly from 97.92% to 97.24%. The two videos use
+the same sideways displacement of 3% of the full path radius. Occlusions
+can affect depth agreement and these videos include training frames.
+
+The full walkthrough compares Refit and Fine on the same camera from
+1489 to 2260. Lower temporal MAE and disagreement are preferable.
+
+| Model | Segment | Temporal MAE | Side coverage | Side depth disagreement |
+|---|---|---:|---:|---:|
+| Refit | 1489-1660 | 6.954 | 96.88% | 40.53% |
+| Fine | 1489-1660 | 7.443 | 97.97% | 37.28% |
+| Refit | 1661-2260 | 7.858 | 94.54% | 34.18% |
+| Fine | 1661-2260 | 7.293 | 98.55% | 19.95% |
+
+The combined model's depth error rises where the reconstructed turn passes
+closest to the earlier camera path. At 2087 the camera is 0.969 scene units
+from the earlier pose at 1587. The paired error there is 54.0% for Fine and
+14.1% for Guided. This association warrants checking the alignment between
+the two sections. It does not prove a registration error.
+
+Next, verify cross-section feature matches and depth ordering around the
+closest approach. Test a merge that keeps separately trained geometry where
+it agrees across views and rejects conflicting foreground splats. Compare it
+with Guided on the turn and the existing models on the early segment. Reserve
+new video timestamps before using the existing audit to tune another model.
+
+## 2026-12-17 V3.6 cross-section alignment and route assembly
+
+Use data/v3/indoor_route with the local viewer in scripts/SphereForge-v3.6.bat.
+Open data/v3/SphereForge-v3.6.html for the aligned videos, 25 new panoramas and
+the comparison controls. The archive SphereForge-v3.6-Route.zip contains the
+two PLYs and the metadata needed for playback with SphereForge. V3.md describes
+the CLI and the procedure for rebuilding the assembly.
+
+### Evidence for the transition
+
+- Reused Recovery (540,782 splats) and Guided (274,150 splats) without any
+  new optimization or changes to earlier runs. Both use the Refit world frame.
+- Compared 24,778 earlier tracks with 21,580 extension tracks and retained
+  4,654 reciprocal descriptor matches. The check uses training observations
+  in the binary COLMAP models and the two SIFT databases. At frame 1660,
+  2,608 of 2,666 matches project within 3 pixels of the earlier map at
+  320 px. At 2037, only 8 of 178 agree. At 2087, none of 33 agree.
+  The robust camera fit at 2087 has 13 inliers and suggests a 56 degree
+  change. A separate exploratory match from individual descriptors also
+  suggested a large rotation but produced unstable estimates near 2037.
+  Repeated columns and weak correspondence can produce false matches.
+  These data do not justify a global transform or prove the size of the drift.
+- The verified common anchors define the interval from 1639 to 1660.
+  The renderer chooses the active PLY from 3D distances to the two training
+  polylines. It blends two independently rasterized views on frames 1642-1647
+  along the recorded path and 1644-1658 with the 3% camera shift. The weight
+  rises monotonically in both sweeps. The gate is independent of image
+  content, sensor direction and source index.
+- The static experiment flagged 75,298 earlier and 19,759 later splats with
+  repeated free-space conflicts. Local support protected 50,418 of those
+  outside the clearance tube. The final PLY retained 767,195 of 814,932 splats
+  after pruning and deduplication. It still occludes large openings. Keep
+  indoor_static for diagnosis only. An ordinary viewer has no way to implement
+  the position-dependent transition by concatenating the two PLYs.
+
+### New 640 px test
+
+All 25 new timestamps are disjoint from the prior 60 tests, training images,
+registered poses and inherited camera indices. Each contributes 12 directions
+on a common interpolated Refit path. The six turn panoramas are part of the
+16 added panoramas. Scores include interpolation error.
+
+| Model | Original 9 dB | Added 16 dB | Turn 6 dB | All 25 dB | SSIM | Coverage |
+|---|---:|---:|---:|---:|---:|---:|
+| Refit | 25.97 | 18.45 | 15.80 | 21.16 | 0.7400 | 95.6% |
+| Fine | 24.94 | 20.57 | 17.54 | 22.15 | 0.7565 | 97.7% |
+| Static | 17.50 | 15.94 | 14.34 | 16.50 | 0.6665 | 99.7% |
+| Route | 26.38 | 21.52 | 19.96 | 23.27 | 0.7743 | 95.0% |
+
+Route improves 20 of 25 panoramas versus Fine, including all six at the
+turn. The largest improvement is 5.01 dB at 2085. Fine remains better on
+1980, 2128, 2160, 2210 and 2253. The largest drop is 0.87 dB at 2253.
+Coverage uses alpha at least 0.9. High coverage alone can mask bad occlusions.
+
+### Earlier comparisons and depth
+
+| Model | Original 384 dB | Original 640 dB | Added 640 dB | Turn dB | Turn depth error |
+|---|---:|---:|---:|---:|---:|
+| Recovery | 25.38 | 25.23 | n/a | n/a | n/a |
+| Guided | n/a | n/a | 21.64 | 19.99 | 16.13% |
+| Fine | 23.75 | 23.49 | 21.17 | 18.24 | 31.34% |
+| Static | n/a | n/a | 16.02 | 14.44 | 56.57% |
+| Route | 25.38 | 25.28 | 21.64 | 19.99 | 16.13% |
+
+Original tests use different groups of 12 panoramas. The earlier added test
+uses 16 panoramas, including five in the turn. Route matches Guided exactly
+on this added set. The paired depth check uses 4,596 of 4,724 observations at
+14 registered panoramas. These features were excluded from depth supervision
+and the static carving votes but were available to calibration and seeding.
+The reported error averages per-panorama median absolute relative errors.
+Only compare models within a common visibility mask in v36_paired.json.
+
+### Motion and limitations
+
+The 772-frame camera 05 sweep includes training frames. At the second turn
+(2042-2108) the temporal change in signed RGB error fell from 21.189 to
+15.323 levels. Depth disagreement after a 3% lateral shift fell from 56.75%
+to 39.05%. At the transition (1639-1660) temporal error fell from 10.547 to
+9.733 but shifted depth disagreement rose from 16.04% to 27.74%. Side
+coverage there fell from 98.83% to 93.05%. The lateral test includes
+occlusions and has no ground truth. Reflections, thin barriers and small
+openings are still soft. Route is intended for camera positions close to
+the recorded path. It does not resolve cross-map geometry for free navigation.
+
+Next, use new withheld frames to test a correspondence-constrained local
+bundle adjustment at the start of the drift. Check matches on independent
+sensors and repeated wall openings before modifying the trajectory. Compare
+the exit and lateral doorway results against Fine as well as Route.

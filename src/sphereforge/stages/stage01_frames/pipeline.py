@@ -59,6 +59,8 @@ def run_stage01(
         video_path=input_path,
         output_dir=frames_dir,
         fps=config.input_fps,
+        start_seconds=config.start_seconds,
+        duration_seconds=config.duration_seconds,
     )
     if not frame_paths:
         logger.warning("No frames extracted from %s", input_path)

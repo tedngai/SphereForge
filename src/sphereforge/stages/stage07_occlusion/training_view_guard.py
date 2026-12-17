@@ -15,11 +15,14 @@ surface. Gaussians that stay hidden from every training view are kept.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from sphereforge.common.gaussian_parameters import opacities_to_activated, scales_to_activated
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger("sphereforge.stage07.training_view_guard")
 
@@ -27,8 +30,7 @@ logger = logging.getLogger("sphereforge.stage07.training_view_guard")
 def load_training_cameras(colmap_dir: Path) -> list[dict]:
     """Load the registered training cameras from a COLMAP sparse model.
 
-    Looks in ``colmap_dir/0`` first, then ``colmap_dir``, and reads text or
-    binary models, mirroring Stage 6.
+    Uses the same model and corrected rig poses as Stages 3 through 6.
 
     Args:
         colmap_dir: COLMAP sparse directory (usually ``data/colmap/sparse``).
@@ -38,33 +40,15 @@ def load_training_cameras(colmap_dir: Path) -> list[dict]:
         forward), ``K`` (3x3), ``width`` and ``height``. Empty when no model
         is found or a camera model is unsupported.
     """
-    from sphereforge.common.colmap_helpers import (
-        parse_cameras_txt,
-        parse_images_txt,
-        quat_to_rotation_matrix,
-        read_colmap_binary,
-    )
+    from sphereforge.common.colmap_helpers import quat_to_rotation_matrix
+    from sphereforge.stages.stage03_sfm.model_reader import read_sparse_model
     from sphereforge.stages.stage06_optimization.pipeline import _camera_to_intrinsics_matrix
 
-    colmap_dir = Path(colmap_dir)
-    model_dir = None
-    for candidate in (colmap_dir / "0", colmap_dir):
-        if (candidate / "cameras.txt").exists() or (candidate / "cameras.bin").exists():
-            model_dir = candidate
-            break
-    if model_dir is None:
+    try:
+        model = read_sparse_model(colmap_dir, poses_only=True)
+    except FileNotFoundError:
         return []
-
-    if (model_dir / "cameras.txt").exists():
-        cameras = parse_cameras_txt(model_dir / "cameras.txt")
-    else:
-        cameras = read_colmap_binary(model_dir / "cameras.bin")
-    if (model_dir / "images.txt").exists():
-        images = parse_images_txt(model_dir / "images.txt")
-    elif (model_dir / "images.bin").exists():
-        images = read_colmap_binary(model_dir / "images.bin")
-    else:
-        return []
+    cameras, images = model["cameras"], model["images"]
 
     views: list[dict] = []
     for _image_id, image in sorted(images.items()):

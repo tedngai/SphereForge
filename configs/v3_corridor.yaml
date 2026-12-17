@@ -1,0 +1,30 @@
+# Accepts real_corridor_12s.mp4 or a prepared SphereForge data root.
+data_dir: data/v3/corridor
+v3:
+  max_width: 640
+  holdout_every: 10
+  jump_factor: 12
+  min_psnr_db: 25
+stage01:
+  input_fps: 10
+  chunk_size: 1
+  min_luminance: 5
+  max_luminance: 250
+stage02:
+  projection_layout: perspective
+  perspective_fov: 75
+  generate_masks: false
+stage03:
+  feature_type: sift
+  matcher_type: exhaustive
+  refine_intrinsics: true
+  dense_reconstruction: false
+  min_registration_fraction: 0.8
+stage06:
+  iterations: 3500
+  densify_until_iter: 2200
+  max_gaussians: 150000
+  checkpoint_every: 1000
+stage08:
+  min_opacity: 0.01
+  export_format: [ply, html]

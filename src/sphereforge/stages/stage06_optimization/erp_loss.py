@@ -80,6 +80,7 @@ def _ssim_map(
     y: torch.Tensor,
     window_size: int = 11,
     sigma: float = 1.5,
+    valid_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute a per-pixel SSIM map between two images.
 
@@ -91,6 +92,7 @@ def _ssim_map(
         y: Second image, shape ``(H, W, C)``, float values in [0, 1].
         window_size: Side length of the Gaussian window (default 11).
         sigma: Std-dev of the Gaussian window (default 1.5).
+        valid_mask: Optional H by W boolean mask for local statistics.
 
     Returns:
         SSIM map of shape ``(H, W)`` with values in approximately [-1, 1].
@@ -105,18 +107,22 @@ def _ssim_map(
     kernel = _gaussian_kernel_2d(window_size, sigma, C, device)
     pad = window_size // 2
 
-    # Local means
-    mu_x = F.conv2d(x_4d, kernel, padding=pad, groups=C)
-    mu_y = F.conv2d(y_4d, kernel, padding=pad, groups=C)
+    # The caller has zeroed invalid pixels in both images. Renormalize each
+    # local moment by the visible window mass at boundaries of excluded regions.
+    mass = None
+    if valid_mask is not None:
+        mass = F.conv2d(valid_mask[None, None].to(x.dtype), kernel[:1], padding=pad)
+        mass = mass.clamp_min(1e-6)
 
-    mu_x_sq = mu_x ** 2
-    mu_y_sq = mu_y ** 2
-    mu_xy = mu_x * mu_y
+    def average(values: torch.Tensor) -> torch.Tensor:
+        result = F.conv2d(values, kernel, padding=pad, groups=C)
+        return result if mass is None else result / mass
 
-    # Local variances and covariance
-    sigma_x_sq = F.conv2d(x_4d ** 2, kernel, padding=pad, groups=C) - mu_x_sq
-    sigma_y_sq = F.conv2d(y_4d ** 2, kernel, padding=pad, groups=C) - mu_y_sq
-    sigma_xy = F.conv2d(x_4d * y_4d, kernel, padding=pad, groups=C) - mu_xy
+    mu_x, mu_y = average(x_4d), average(y_4d)
+    mu_x_sq, mu_y_sq, mu_xy = mu_x**2, mu_y**2, mu_x * mu_y
+    sigma_x_sq = average(x_4d**2) - mu_x_sq
+    sigma_y_sq = average(y_4d**2) - mu_y_sq
+    sigma_xy = average(x_4d * y_4d) - mu_xy
 
     # SSIM stability constants
     C1 = 0.01 ** 2
@@ -141,6 +147,7 @@ def erp_weighted_loss(
     latitudes: torch.Tensor,
     l1_weight: float = 0.8,
     ssim_weight: float = 0.2,
+    valid_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute ErpGS distortion-aware latitude-weighted loss.
 
@@ -161,6 +168,7 @@ def erp_weighted_loss(
             0 at equator, ±π/2 at poles.
         l1_weight: Weight for the L1 component (default 0.8).
         ssim_weight: Weight for the SSIM component (default 0.2).
+        valid_mask: Optional H by W boolean mask, True where supervision is valid.
 
     Returns:
         Scalar loss tensor (differentiable w.r.t. *rendered*).
@@ -178,23 +186,29 @@ def erp_weighted_loss(
     # Cosine weight map — 1 at equator, 0 at poles
     weights = torch.cos(latitudes)  # (H, W)
 
+    if valid_mask is not None:
+        if valid_mask.shape != rendered.shape[:2] or valid_mask.dtype != torch.bool:
+            raise ValueError("valid_mask must be boolean and match the image dimensions")
+        rendered = rendered.masked_fill(~valid_mask[..., None], 0)
+        target = target.masked_fill(~valid_mask[..., None], 0)
+        weights = weights * valid_mask / valid_mask.float().mean().clamp_min(1e-8)
+
     # --- L1 component, per-pixel weighted ---
     l1_per_pixel = (rendered - target).abs().mean(dim=-1)  # (H, W)
     l1_weighted = (weights * l1_per_pixel).mean()
 
     # --- SSIM component, per-pixel weighted ---
-    ssim = _ssim_map(rendered, target)  # (H, W)
+    ssim = _ssim_map(rendered, target, valid_mask=valid_mask)  # (H, W)
     ssim_loss_per_pixel = 1.0 - ssim  # (H, W)
     ssim_weighted = (weights * ssim_loss_per_pixel).mean()
 
     loss = l1_weight * l1_weighted + ssim_weight * ssim_weighted
 
-    logger.debug(
-        "erp_weighted_loss: L1=%.6f, SSIM_loss=%.6f, total=%.6f",
-        l1_weighted.item(),
-        ssim_weighted.item(),
-        loss.item(),
-    )
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "erp_weighted_loss: L1=%.6f, SSIM_loss=%.6f, total=%.6f",
+            l1_weighted.item(), ssim_weighted.item(), loss.item(),
+        )
 
     return loss
 

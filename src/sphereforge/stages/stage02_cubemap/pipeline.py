@@ -143,9 +143,13 @@ def _process_single_frame(
 
     # Generate masks
     if config.generate_masks:
-        yolo_masks = generate_yolo_masks(
-            resized_crops, classes=config.mask_classes
-        )
+        # ERP-derived crops are rolled by 180 degrees. Detect objects upright,
+        # then return invalid pixels to the registered camera orientation.
+        upright = [np.ascontiguousarray(crop[::-1, ::-1]) for crop in resized_crops]
+        yolo_masks = [
+            np.ascontiguousarray(mask[::-1, ::-1])
+            for mask in generate_yolo_masks(upright, classes=config.mask_classes)
+        ]
         overexposure_masks = generate_overexposure_masks(
             resized_crops, threshold=config.overexposure_threshold
         )

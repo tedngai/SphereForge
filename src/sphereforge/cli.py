@@ -88,12 +88,224 @@ def main() -> None:
 # Process command
 # ---------------------------------------------------------------------------
 
+@main.command("view-route")
+@click.argument("run", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--frame", type=int)
+@click.option("--width", type=click.IntRange(384, 2048), default=768, show_default=True)
+@click.option("--sensor", default="pano_camera05", show_default=True)
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path))
+def view_route_command(
+    run: Path, frame: int | None, width: int, sensor: str, output: Path | None
+) -> None:
+    """Navigate an exported scene or render one PNG with --output."""
+    from sphereforge.v3.viewer import view_scene
+
+    try:
+        view_scene(run, sensor, width, frame, output)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("assemble")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("early", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("late", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--overlap", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--output", "-o", type=click.Path(path_type=Path), required=True)
+@click.option("--static", is_flag=True, help="Test a single PLY with free-space pruning.")
+def assemble_command(
+    source: Path, early: Path, late: Path, overlap: Path, output: Path, static: bool
+) -> None:
+    """Combine the original run and its local extension using a verified overlap."""
+    from sphereforge.v3.assemble import assemble
+
+    _setup_logging("INFO")
+    try:
+        result = assemble(source, early, late, overlap, output, static=static)
+        click.echo(f"Assembled {result['format']} in {output}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("check-overlap")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), required=True)
+def check_overlap_command(source: Path, output: Path) -> None:
+    """Cross-project training tracks and check the refitted rig against the earlier map."""
+    from sphereforge.v3.crosscheck import crosscheck
+
+    _setup_logging("INFO")
+    try:
+        result = crosscheck(source, output)
+        click.echo(f"Compared {result['reciprocal']} shared tracks. See {output}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("compare-depth")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("runs", nargs=-1, type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), required=True)
+def compare_depth_command(source: Path, runs: tuple[Path, ...], output: Path) -> None:
+    """Compare shared sparse features left out of the depth objective."""
+    from sphereforge.v3.paired import compare_depth
+
+    _setup_logging("INFO")
+    try:
+        result = compare_depth(source, runs, output)
+        click.echo(f"Compared {len(result['frames'])} panoramas. See {output}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("train-local")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+@click.option("--output", "-o", type=click.Path(file_okay=False, path_type=Path), required=True)
+@click.option("--resume", is_flag=True)
+@click.option("--joint", is_flag=True, help="Initialize from both calibrated sparse clouds.")
+@click.option("--track-weight", type=click.FloatRange(0, 1), default=0.0, show_default=True)
+def train_local_command(
+    source: Path, config: str, output: Path, resume: bool, joint: bool, track_weight: float
+) -> None:
+    """Rebuild an anchored extension from its own points and cameras."""
+    from sphereforge.v3.local import local_train
+
+    _setup_logging("INFO")
+    try:
+        local_train(
+            _load_config(config), source, output, resume=resume, joint=joint,
+            track_weight=track_weight,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("check-extension")
+@click.argument("run", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), required=True)
+def check_extension_command(run: Path, output: Path) -> None:
+    """Compare an anchored export with training cameras and sparse depths."""
+    from sphereforge.v3.track_check import check_extension
+
+    _setup_logging("INFO")
+    try:
+        result = check_extension(run, output)
+        click.echo(f"Checked {len(result['frames'])} registered panoramas. See {output}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("snapshot")
+@click.argument("run", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+@click.option("--output", "-o", type=click.Path(path_type=Path), required=True)
+def checkpoint_snapshot(run: Path, config: str, output: Path) -> None:
+    """Export a separate preview of the last completed checkpoint while training."""
+    from sphereforge.v3.snapshot import snapshot
+
+    _setup_logging("INFO")
+    try:
+        snapshot(_load_config(config), run, output)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("anchor-rig")
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+def anchor_rig(config: str) -> None:
+    """Refit a local extension with original training poses fixed."""
+    from sphereforge.v3.bundle import lock_anchors
+
+    _setup_logging("INFO")
+    try:
+        lock_anchors(_load_config(config))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("extend-rig")
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+def extend_rig(config: str) -> None:
+    """Calibrate overlapping and new source timestamps for a V3 extension."""
+    from sphereforge.v3.extension import prepare_extension
+
+    _setup_logging("INFO")
+    try:
+        prepare_extension(_load_config(config))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("walkthrough")
+@click.argument("reference", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("base", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("candidate", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+@click.option("--output", "-o", type=click.Path(path_type=Path), required=True)
+@click.option("--sensor", default="pano_camera05", show_default=True)
+@click.option("--width", type=click.IntRange(384, 2048), default=640, show_default=True)
+@click.option("--frames", type=(int, int), help="Inclusive first and last source frame.")
+def walkthrough_video(
+    reference: Path,
+    base: Path,
+    candidate: Path,
+    config: str,
+    output: Path,
+    sensor: str,
+    width: int,
+    frames: tuple[int, int] | None,
+) -> None:
+    """Render the source and two exports along CANDIDATE's training path."""
+    from sphereforge.v3.walkthrough import walkthrough
+
+    _setup_logging("INFO")
+    try:
+        result = walkthrough(
+            _load_config(config), reference, base, candidate, output, sensor, width, frames
+        )
+        click.echo(f"Rendered {result['frames']} frames to {output}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("validate-video")
+@click.argument("reference", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("runs", nargs=-1, type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+@click.option("--output", "-o", type=click.Path(path_type=Path), required=True)
+@click.option("--width", type=click.IntRange(32, 2048), help="Reproject the source at this width")
+@click.option(
+    "--trajectory",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Run supplying a denser training path for a separate diagnostic",
+)
+def validate_video(
+    reference: Path,
+    runs: tuple[Path, ...],
+    config: str,
+    output: Path,
+    width: int | None,
+    trajectory: Path | None,
+) -> None:
+    """Compare REFERENCE and optional RUNS on reserved frames of the original video."""
+    from sphereforge.v3.validate import validate_exports
+
+    _setup_logging("INFO")
+    try:
+        validate_exports(
+            _load_config(config), reference, runs, output, width=width, trajectory=trajectory
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @main.command()
 @click.argument("input_path", type=click.Path(exists=True))
 @click.option("--config", "-c", type=click.Path(exists=True), help="YAML config file")
 @click.option("--stage", "-s", type=click.IntRange(1, 8), help="Run only this stage (1-8)")
 @click.option("--output", "-o", type=click.Path(), help="Output data directory")
-@click.option("--resume", is_flag=True, help="Skip stages that already have outputs")
+@click.option("--resume", is_flag=True, help="Resume a V3 checkpoint or skip completed V2 stages")
 @click.option("--log-level", type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"]), default="INFO")
 def process(
     input_path: str,
@@ -106,7 +318,8 @@ def process(
     """Process 360° video or images into a Gaussian Splat scene.
 
     INPUT_PATH can be a video file (.mp4, .mov) or a directory of
-    equirectangular images.
+    equirectangular images. With a V3 preset, it can also be a prepared
+    dataset containing cubemaps/images and colmap/sparse.
     """
     cfg = _load_config(config)
     cfg.log_level = log_level
@@ -118,6 +331,19 @@ def process(
     logger = logging.getLogger("sphereforge.cli")
     logger.info("SphereForge processing: %s", input_path_obj)
     logger.info("Data directory: %s", data_dir.resolve())
+
+    if cfg.v3 is not None:
+        if stage is not None:
+            raise click.UsageError("V3 runs as one pipeline. Use --resume instead of --stage.")
+        from sphereforge.v3.pipeline import run_v3
+
+        try:
+            run_v3(cfg, input_path_obj, data_dir, resume=resume)
+        except (OSError, ValueError, RuntimeError, FloatingPointError) as exc:
+            if log_level == "DEBUG":
+                raise
+            raise click.ClickException(str(exc)) from exc
+        return
 
     # Determine stage range
     stages = [stage] if stage else list(range(1, 9))

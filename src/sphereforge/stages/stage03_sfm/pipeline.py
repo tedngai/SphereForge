@@ -479,6 +479,8 @@ def _run_pycolmap_reconstruction(
     sequential_overlap: int | None = None,
     matcher_type: str = "sequential",
     skip_mapping: bool = False,
+    refine_intrinsics: bool = False,
+    pairs: Path | None = None,
 ) -> None:
     """Run SfM entirely through pycolmap (no COLMAP CLI binary required).
 
@@ -573,7 +575,13 @@ def _run_pycolmap_reconstruction(
     if _env_flag_enabled("SPHEREFORGE_COLMAP_USE_GPU"):
         matching_options.use_gpu = True
 
-    if matcher_type == "exhaustive":
+    if pairs is not None:
+        pairing = pycolmap.ImportedPairingOptions()
+        pairing.match_list_path = pairs
+        pycolmap.match_image_pairs(
+            database_path=database_path, matching_options=matching_options, pairing_options=pairing
+        )
+    elif matcher_type == "exhaustive":
         pycolmap.match_exhaustive(database_path=database_path, matching_options=matching_options)
     else:
         pairing = pycolmap.SequentialPairingOptions()
@@ -594,7 +602,11 @@ def _run_pycolmap_reconstruction(
         logger.info("Skipping mapping; the panorama-rig backend will run it")
         return
 
+    options = pycolmap.IncrementalPipelineOptions()
+    options.ba_refine_focal_length = refine_intrinsics
+    options.ba_refine_extra_params = refine_intrinsics
     reconstructions = pycolmap.incremental_mapping(
+        options=options,
         database_path=database_path,
         image_path=image_dir,
         output_path=sparse_dir,
@@ -1011,6 +1023,10 @@ def run_stage03(
     panorama_rig_manifest = _load_panorama_rig_manifest(colmap_dataset_dir)
     panorama_temporal_window = _effective_panorama_temporal_window(config, panorama_rig_manifest)
     use_rig_pycolmap = _should_use_panorama_rig_pycolmap(config, panorama_rig_manifest)
+    if config.force_rig_backend and panorama_rig_manifest is not None:
+        use_rig_pycolmap = True
+    if config.force_rig_backend and use_rig_pycolmap:
+        colmap_cli_available = False
     use_pycolmap_fallback = not colmap_cli_available and not use_rig_pycolmap
     if use_pycolmap_fallback:
         logger.warning(
@@ -1029,8 +1045,17 @@ def run_stage03(
                 "(frame-major image order, overlap=%d)",
                 panorama_temporal_window,
             )
+        pairs = None
+        if use_rig_pycolmap and config.panorama_use_match_list:
+            pairs = _write_panorama_rig_match_list(
+                image_dir, output_dir, panorama_rig_manifest,
+                panorama_temporal_window, config.panorama_pair_strategy,
+            )
+            effective_matcher = "rig_pairs"
         _run_pycolmap_reconstruction(
             image_dir=image_dir,
+            refine_intrinsics=config.refine_intrinsics,
+            pairs=pairs,
             database_path=database_path,
             sparse_dir=sparse_dir,
             image_names=image_names,
@@ -1071,7 +1096,7 @@ def run_stage03(
                 logger.warning("Rig rigidity enforcement skipped: %s", exc)
 
         sparse_model = read_sparse_model(sparse_dir)
-        _write_stage03_diagnostics(
+        diagnostics = _write_stage03_diagnostics(
             image_dir,
             sparse_dir,
             output_dir,
@@ -1082,6 +1107,12 @@ def run_stage03(
                 panorama_temporal_window if panorama_rig_manifest is not None else None
             ),
         )
+        if config.min_registration_fraction > 0 and (
+            diagnostics["registration_fraction"] < config.min_registration_fraction
+        ):
+            raise RuntimeError(
+                f"Stage 3 registration coverage is too low: {diagnostics['registration_fraction']:.1%}"
+            )
         logger.info(
             "Stage 3 complete (%s backend): %d images registered, %d points",
             reconstruction_backend,

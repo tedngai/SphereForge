@@ -54,8 +54,11 @@ stage04:
   depth_max: auto
 
 stage05:
-  stride: 8
-  stride_low_confidence: 16
+  # These frames are 2560x1440, 120 of them. At stride 8 that is 6.9M raw
+  # points, which fuses to 5.7M Gaussians and cannot fit in 8 GB of VRAM.
+  # Stride 16 gives ~1.7M raw points, a density Stage 6 can actually train.
+  stride: 16
+  stride_low_confidence: 32
   grazing_angle: 75
   outlier_pruning: 0.3
   sparse_pruning: 0.3

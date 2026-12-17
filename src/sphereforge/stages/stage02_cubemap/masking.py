@@ -36,7 +36,8 @@ def generate_yolo_masks(
     if classes is None:
         classes = ["person", "vehicle"]
 
-    _h, _w = crops[0].shape[:2] if crops else 0, 0
+    if "vehicle" in classes:
+        classes = [*classes, "car", "bus", "truck", "motorcycle"]
     if not crops:
         return []
 
@@ -76,7 +77,8 @@ def generate_yolo_masks(
         mask = np.zeros(crop.shape[:2], dtype=np.uint8)
 
         # Run inference
-        results = model(crop, verbose=False)
+        # SphereForge reads RGB. Ultralytics expects BGR for NumPy sources.
+        results = model(np.ascontiguousarray(crop[..., ::-1]), verbose=False)
 
         for result in results:
             if result.boxes is None:

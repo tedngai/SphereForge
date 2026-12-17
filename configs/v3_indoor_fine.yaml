@@ -1,0 +1,23 @@
+# Source-resolution refinement of the completed joint model.
+data_dir: data/v3/indoor_fine
+v3:
+  max_width: 640
+  refinement:
+    parent: data/v3/indoor_joint
+    lr_scale: 0.45
+  max_seed_scale: 0.65
+  export_clearance_ratio: 0.05
+  min_psnr_db: 22
+stage02:
+  projection_layout: panorama_rig
+stage06:
+  iterations: 11088
+  densify_until_iter: 4800
+  densify_every: 150
+  max_gaussians: 930000
+  checkpoint_every: 1848
+  prune_every: 0
+stage08:
+  compact_box_culling: false
+  min_opacity: 0.01
+  export_format: [ply, html]

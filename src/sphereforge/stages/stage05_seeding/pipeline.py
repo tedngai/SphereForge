@@ -90,7 +90,9 @@ def _frame_pano_pose(
         entries = _find_panorama_rig_frame_entries(images, frame_path.name, panorama_rig_manifest)
         if entries:
             best_entry = max(entries, key=lambda e: len(e.get("point3D_ids", [])))
-            return _build_panorama_pose_from_rig_image(best_entry, panorama_rig_manifest)
+            # Stage 4 maps world points into the panorama. Seeding needs the inverse.
+            world_to_pano = _build_panorama_pose_from_rig_image(best_entry, panorama_rig_manifest)
+            return np.linalg.inv(world_to_pano)
 
     entry = _find_image_entry(images, frame_path.name)
     if entry is not None:
@@ -211,6 +213,8 @@ def run_stage05(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    if cubemap_dir is None and (output_dir.parent / "cubemaps").is_dir():
+        cubemap_dir = output_dir.parent / "cubemaps"
     if len(frame_paths) != len(depth_paths):
         raise ValueError(
             f"frame_paths and depth_paths must have the same length, "
@@ -233,6 +237,11 @@ def run_stage05(
     perspective_intrinsics = (
         intrinsics_from_manifest(perspective_manifest) if perspective_manifest else None
     )
+    if perspective_intrinsics is not None and sparse_model.get("cameras"):
+        cameras = list(sparse_model["cameras"].values())
+        if len(cameras) != 1 or cameras[0]["model"] != "PINHOLE":
+            raise ValueError("Perspective seeding needs one shared registered PINHOLE camera")
+        perspective_intrinsics = cameras[0]
     if perspective_intrinsics is not None:
         logger.info(
             "Perspective dataset: unprojecting with pinhole intrinsics %s",
@@ -272,20 +281,47 @@ def run_stage05(
     panorama_rig_manifest = _load_panorama_rig_manifest(cubemap_dir)
     world_positions: list[np.ndarray] = []
     poses_found = 0
-    for frame_path, positions in zip(frame_paths, all_positions, strict=True):
+    first_pose = None
+    # In the legacy cubemap layout a front face carries the frame's yaw.
+    # Factor its original Stage 2 rotation out of the registered camera.
+    front_poses = {}
+    if (cubemap_dir is not None and not panorama_rig_manifest and not perspective_manifest
+            and (cubemap_dir / "images.txt").is_file()):
+        from sphereforge.common.colmap_helpers import parse_images_txt
+        from sphereforge.stages.stage04_depth.depth_alignment import _build_camera_pose
+
+        reference = parse_images_txt(cubemap_dir / "images.txt")
+        registered = {
+            Path(entry["name"]).name: entry for entry in sparse_model.get("images", {}).values()
+        }
+        for entry in reference.values():
+            name = Path(entry["name"]).name
+            if name.endswith("_front.png") and name in registered:
+                front_poses[name.removesuffix("_front.png")] = (
+                    np.linalg.inv(_build_camera_pose(registered[name])) @ _build_camera_pose(entry)
+                )
+    posed_colors = []
+    for frame_path, positions, colors in zip(frame_paths, all_positions, all_colors, strict=True):
         pose = _frame_pano_pose(sparse_model, frame_path, panorama_rig_manifest)
         if pose is None:
-            logger.warning(
-                "No COLMAP pose for frame %s; keeping its points in panorama space",
-                frame_path.name,
-            )
+            pose = front_poses.get(frame_path.stem)
+        if pose is None:
+            if sparse_model.get("images"):
+                logger.warning("Skipping unregistered frame %s", frame_path.name)
+                continue
             world_positions.append(positions)
+            posed_colors.append(colors)
             continue
+        posed_colors.append(colors)
+        if first_pose is None:
+            first_pose = pose
         poses_found += 1
         homogeneous = np.hstack(
             [positions.astype(np.float64), np.ones((positions.shape[0], 1), dtype=np.float64)]
         )
         world_positions.append((pose @ homogeneous.T).T[:, :3].astype(np.float32))
+    if not world_positions:
+        raise ValueError("None of the input frames match the registered camera poses")
     if poses_found:
         logger.info(
             "Transformed %d/%d frames into the COLMAP world frame",
@@ -303,7 +339,7 @@ def run_stage05(
     # Positions are already in world coordinates (Step 1b matched each frame to
     # its pose by name), so fusion must not apply a pose of its own.
     fused_positions, fused_colors, fused_confidence = fuse_multiview(
-        world_positions, all_colors, sparse_model, positions_are_world=True
+        world_positions, posed_colors, sparse_model, positions_are_world=True
     )
 
     # ------------------------------------------------------------------
@@ -314,16 +350,12 @@ def run_stage05(
     )
     # Depth is measured from the panorama, so express positions in panorama
     # space for sky removal and grazing-angle clipping.
-    if poses_found:
-        first_pose = _frame_pano_pose(sparse_model, frame_paths[0], panorama_rig_manifest)
-        if first_pose is not None:
-            rotation_inv = first_pose[:3, :3].T
-            translation = first_pose[:3, 3]
-            pano_positions = (
-                (deduped_positions.astype(np.float64) - translation) @ rotation_inv.T
-            ).astype(np.float32)
-        else:
-            pano_positions = deduped_positions
+    if first_pose is not None:
+        rotation_inv = first_pose[:3, :3].T
+        translation = first_pose[:3, 3]
+        pano_positions = (
+            (deduped_positions.astype(np.float64) - translation) @ rotation_inv.T
+        ).astype(np.float32)
     else:
         pano_positions = deduped_positions
 

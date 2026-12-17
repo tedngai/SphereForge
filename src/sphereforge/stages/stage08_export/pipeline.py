@@ -56,10 +56,49 @@ def _resolve_max_scale_ratio(max_scale: str) -> float:
     return ratio
 
 
+def camera_path_mask(positions: np.ndarray, path: np.ndarray, radius: float) -> np.ndarray:
+    """Keep points outside a tube around the ordered training camera centers.
+
+    Args:
+        positions: Gaussian centers in the sparse model coordinate system.
+        path: One camera center per training timestamp, in temporal order.
+        radius: Clearance around each segment, in model units.
+
+    Returns:
+        A boolean keep mask aligned with the Gaussian rows.
+    """
+    from itertools import pairwise
+
+    from scipy.spatial import cKDTree
+
+    if len(path) < 2 or not np.isfinite(radius) or radius <= 0:
+        raise ValueError("Camera clearance needs a positive radius and at least two timestamps")
+    tree = cKDTree(positions)
+    keep = np.ones(len(positions), dtype=bool)
+    for a, b in pairwise(path):
+        delta = b - a
+        length2 = float(delta @ delta)
+        # A conservative bounding ball limits exact point-to-segment distance
+        # calculations to candidates near this part of the path.
+        nearby = tree.query_ball_point((a + b) / 2, radius + np.sqrt(length2) / 2)
+        if not nearby:
+            continue
+        offsets = positions[nearby] - a
+        if length2 > 0:
+            fraction = np.clip((offsets @ delta) / length2, 0, 1)
+            offsets = offsets - fraction[:, None] * delta
+        keep[np.asarray(nearby)[np.linalg.norm(offsets, axis=1) < radius]] = False
+    return keep
+
+
 def run_stage08(
     config: Stage08Config,
     refined_ply_path: Path,
     output_dir: Path,
+    *,
+    viewer_pose: dict | None = None,
+    camera_path: np.ndarray | None = None,
+    clearance_ratio: float = 0.0,
 ) -> dict:
     """Run Stage 8: Post-Processing & Export.
 
@@ -68,7 +107,10 @@ def run_stage08(
     Args:
         config: Stage 8 configuration.
         refined_ply_path: Path to refined .ply from Stage 7.
-        output_dir: Output directory for all exports.
+        output_dir: Destination directory for all exports.
+        viewer_pose: Optional initial camera vectors for the HTML viewer.
+        camera_path: Training centers ordered by timestamp, in scene units.
+        clearance_ratio: Optional fraction of the camera path radius to keep clear.
 
     Returns:
         Dict with: output_paths (format -> path), stats (pruning/culling stats).
@@ -146,6 +188,23 @@ def run_stage08(
         stats["n_culled_compact_box"] = int(n_culled)
         logger.info("Compact box culling: removed %d Gaussians", n_culled)
 
+    if clearance_ratio:
+        if camera_path is None:
+            raise ValueError("Missing training camera path for export clearance")
+        path_radius = np.linalg.norm(camera_path - camera_path.mean(axis=0), axis=1).max()
+        radius = float(path_radius * clearance_ratio)
+        keep = camera_path_mask(positions, camera_path, radius)
+        if keep.any():
+            positions, colors, opacities, scales, rotations = (
+                values[keep] for values in (positions, colors, opacities, scales, rotations)
+            )
+            if sh_coeffs is not None:
+                sh_coeffs = sh_coeffs[keep]
+            stats["clearance_radius"] = radius
+            stats["removed_near_path"] = int((~keep).sum())
+            logger.info("Camera clearance %.4g removed %d splats", radius, (~keep).sum())
+        else:
+            logger.warning("Ignoring camera clearance that would empty the scene")
     stats["n_after"] = positions.shape[0]
 
     # 3DGS PLY files store unit quaternions. Optimisation drifts them off the
@@ -202,7 +261,7 @@ def run_stage08(
 
         elif fmt == "html":
             from sphereforge.stages.stage08_export.html_viewer import generate_html_viewer
-            html_path = generate_html_viewer(final_ply, output_dir / "viewer.html")
+            html_path = generate_html_viewer(final_ply, output_dir / "viewer.html", **(viewer_pose or {}))
             output_paths["html"] = html_path
 
         else:

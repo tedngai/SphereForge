@@ -220,6 +220,38 @@ def _camera_to_intrinsics_matrix(cam: dict) -> torch.Tensor:
     )
 
 
+def load_view_depth(name: str, depth_dir: Path, cubemap_dir: Path, cam: dict) -> torch.Tensor:
+    """Load a matched planar target or project a rig's radial depth into the view.
+
+    Raises:
+        FileNotFoundError: If depth supervision was requested without a matching map.
+        ValueError: If the map is corrupt or inconsistent with the camera.
+    """
+    relative = Path(name.replace("\\", "/").removeprefix("images/"))
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"Unsafe image name {name}")
+    if (cubemap_dir / "panorama_rig.json").is_file():
+        depth = _render_rig_view_depth(name, depth_dir, cubemap_dir, cam)
+    else:
+        depth = None
+        for path in (
+            depth_dir / relative.with_name(relative.stem + "_depth.npy"),
+            depth_dir / relative.with_suffix(".npy"),
+        ):
+            if path.is_file():
+                depth = np.load(path, allow_pickle=False).astype(np.float32)
+                break
+    if depth is None:
+        raise FileNotFoundError(f"Missing depth for {name} under {depth_dir}")
+    if (
+        depth.shape != (cam["height"], cam["width"])
+        or not np.isfinite(depth).all()
+        or not (depth > 0).any()
+    ):
+        raise ValueError(f"Invalid depth for {name}")
+    return torch.from_numpy(depth)
+
+
 def run_stage06(
     config: Stage06Config,
     initial_ply_path: Path,
@@ -242,11 +274,7 @@ def run_stage06(
     Returns:
         Path to the optimized .ply file.
     """
-    from sphereforge.common.colmap_helpers import (
-        parse_cameras_txt,
-        parse_images_txt,
-        read_colmap_binary,
-    )
+    from sphereforge.stages.stage03_sfm.model_reader import read_sparse_model
     from sphereforge.stages.stage06_optimization.training_loop import train_gaussians
 
     output_dir = Path(output_dir)
@@ -269,31 +297,9 @@ def run_stage06(
         float(torch.max(initial_gaussians["scales"]).item()),
     )
 
-    # Load COLMAP model — check common subdirectory "0/" first
-    for candidate in [colmap_dir / "0", colmap_dir]:
-        cameras_path = candidate / "cameras.txt"
-        cameras_bin = candidate / "cameras.bin"
-        if cameras_path.exists() or cameras_bin.exists():
-            colmap_model_dir = candidate
-            break
-    else:
-        colmap_model_dir = colmap_dir
-
-    # Load cameras and images (try text first, fall back to binary)
-    cameras = {}
-    images_dict = {}
-    cameras_txt = colmap_model_dir / "cameras.txt"
-    images_txt = colmap_model_dir / "images.txt"
-    cameras_bin = colmap_model_dir / "cameras.bin"
-    images_bin = colmap_model_dir / "images.bin"
-    if cameras_txt.exists():
-        cameras = parse_cameras_txt(cameras_txt)
-    elif cameras_bin.exists():
-        cameras = read_colmap_binary(cameras_bin)
-    if images_txt.exists():
-        images_dict = parse_images_txt(images_txt)
-    elif images_bin.exists():
-        images_dict = read_colmap_binary(images_bin)
+    model = read_sparse_model(colmap_dir)
+    cameras, images_dict = model["cameras"], model["images"]
+    cubemap_dir = depth_dir.parent / "cubemaps"
 
     # Build training views
     training_views = []
@@ -316,9 +322,9 @@ def run_stage06(
         # Strip ``images/`` or ``masks/`` prefix if present (COLMAP convention)
         clean_name = name.replace("images/", "").replace("masks/", "")
         possible_img_paths = [
-            colmap_dir.parent.parent / "cubemaps" / name,
-            colmap_dir.parent.parent / "cubemaps" / clean_name,
-            colmap_dir.parent.parent / "cubemaps" / "images" / clean_name,
+            cubemap_dir / name,
+            cubemap_dir / clean_name,
+            cubemap_dir / "images" / clean_name,
             colmap_dir / "images" / name,
         ]
         img_path = None
@@ -326,53 +332,16 @@ def run_stage06(
             if p.exists():
                 img_path = p
                 break
-        if img_path is not None:
-            from sphereforge.common.io import read_image
-            target_image = read_image(img_path)  # (H, W, 3) uint8
-            target_image = torch.from_numpy(target_image).float().permute(2, 0, 1) / 255.0  # (3, H, W)
-        else:
-            logger.warning("Image %s not found in any expected location, using placeholder", name)
-            target_image = torch.rand(3, cam["height"], cam["width"])
+        if img_path is None:
+            raise FileNotFoundError(f"No RGB image for {name} under {cubemap_dir}")
+        from sphereforge.common.io import read_image
 
-        # Load target depth — try face name first, then ERP frame name
-        import re
-        depth_name = name.replace(".png", ".npy")
-        # Strip images/ prefix if present
-        clean_depth_name = depth_name.replace("images/", "")
-        # Possible depth file paths
-        possible_depth_paths = [
-            depth_dir / depth_name,
-            depth_dir / clean_depth_name,
-            # Try ERP frame name (strip face suffix, add _depth suffix)
-            depth_dir / re.sub(r"_(left|right|front|back|top|bottom)\.npy$", "_depth.npy", clean_depth_name),
-            depth_dir / re.sub(r"images/", "", re.sub(r"_(left|right|front|back|top|bottom)\.npy$", "_depth.npy", depth_name)),
-        ]
-        depth_path = None
-        for dp in possible_depth_paths:
-            if dp.exists():
-                depth_path = dp
-                break
-        if depth_path is not None:
-            target_depth = np.load(str(depth_path)).astype(np.float32)
-            target_depth = torch.from_numpy(target_depth)
-        else:
-            # Panorama-rig views live at images/pano_cameraNN/<frame>.png, so the
-            # per-face patterns above never match. Stage 4 stores one ERP depth
-            # map per frame; render it into this virtual view instead of
-            # falling back to random placeholder depth.
-            rig_depth = _render_rig_view_depth(
-                name=name,
-                depth_dir=depth_dir,
-                cubemap_dir=colmap_dir.parent.parent / "cubemaps",
-                cam=cam,
-            )
-            if rig_depth is not None:
-                target_depth = torch.from_numpy(rig_depth)
-            else:
-                logger.warning(
-                    "Depth for %s not found in any expected location, using placeholder", name
-                )
-                target_depth = torch.rand(cam["height"], cam["width"]) * 10.0
+        target_image = torch.from_numpy(read_image(img_path)).permute(2, 0, 1)
+        if target_image.shape[1:] != (cam["height"], cam["width"]):
+            raise ValueError(f"Image size does not match calibration for {name}")
+        target_depth = None
+        if config.depth_reg_weight > 0:
+            target_depth = load_view_depth(name, depth_dir, cubemap_dir, cam)
 
         # Compute FOV from camera intrinsics
         params = cam["params"]
@@ -415,9 +384,12 @@ def run_stage06(
         checkpoint_dir=checkpoint_dir,
     )
 
-    # Write optimized PLY. The 3DGS PLY convention (and every external viewer)
-    # stores *activated* opacity and scale, so undo the raw parameterisation
-    # that the optimiser works in; f_dc stays in SH coefficient space.
+    return write_optimized(final_gaussians, output_dir)
+
+
+def write_optimized(final_gaussians: dict[str, torch.Tensor], output_dir: Path) -> Path:
+    """Save internal activated parameters and all SH bands for subsequent stages."""
+    output_dir.mkdir(parents=True, exist_ok=True)
     output_ply = output_dir / "optimized.ply"
     # ``train_gaussians`` keeps colours in SH coefficient space (gsplat's
     # convention), which is exactly what the PLY stores, so write them as-is.

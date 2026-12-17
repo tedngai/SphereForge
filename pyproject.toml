@@ -41,7 +41,7 @@ depth = [
     "transformers>=4.36",
     "accelerate>=0.25",
 ]
-sfm = []
+sfm = ["pycolmap>=4.2,<5"]
 occlusion = [
     "diffusers>=0.25",
     "lpips>=0.1.4",
@@ -67,6 +67,9 @@ dev = [
 
 [project.scripts]
 sphereforge = "sphereforge.cli:main"
+
+[tool.setuptools.package-data]
+"sphereforge.v3" = ["review.html"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

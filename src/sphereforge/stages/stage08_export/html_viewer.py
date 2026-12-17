@@ -77,7 +77,7 @@ VIEWER_TEMPLATE = """<!DOCTYPE html>
         async function main() {{
             const viewer = new GaussianSplats3D.Viewer({{
                 rootElement: document.getElementById("viewer-container"),
-                cameraUp: [0, 1, 0],
+                cameraUp: {camera_up},
                 initialCameraPosition: {initial_camera_pos},
                 initialCameraLookAt: {initial_camera_lookat},
                 sharedMemoryForWorkers: false,
@@ -114,6 +114,7 @@ def generate_html_viewer(
     title: str = "SphereForge Viewer",
     initial_camera_pos: tuple[float, float, float] | None = None,
     initial_camera_lookat: tuple[float, float, float] | None = None,
+    camera_up: tuple[float, float, float] = (0, 1, 0),
 ) -> Path:
     """Generate a self-contained HTML viewer for a Gaussian Splat scene.
 
@@ -124,6 +125,7 @@ def generate_html_viewer(
     Args:
         ply_path: Path to the Gaussian Splat PLY file.
         output_path: Output HTML path. Defaults to ply_path with .html extension.
+        camera_up: Up direction for the registered starting camera.
         title: Page title and heading.
         initial_camera_pos: Initial camera position [x, y, z].
             Defaults to [0, 1, 5].
@@ -149,6 +151,7 @@ def generate_html_viewer(
 
     html = VIEWER_TEMPLATE.format(
         title=title,
+        camera_up=str(list(camera_up)),
         ply_filename=ply_filename,
         initial_camera_pos=f"[{initial_camera_pos[0]}, {initial_camera_pos[1]}, {initial_camera_pos[2]}]",
         initial_camera_lookat=f"[{initial_camera_lookat[0]}, {initial_camera_lookat[1]}, {initial_camera_lookat[2]}]",
