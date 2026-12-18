@@ -39,6 +39,7 @@ footer { border-top:1px solid var(--line); margin-top:24px; font-size:14px }
   <div><small>SphereForge &nbsp; / &nbsp; V3</small><h1>Video validation</h1></div>
   <div><small>Mean PSNR</small><br><strong id="mean"></strong></div>
   <div><small>Mean SSIM</small><br><strong id="structure"></strong></div>
+  <div id="motion" hidden><small>Motion under 3 px</small><br><strong id="hits"></strong></div>
 </header>
 <div class="controls">
   <label>Baseline<select id="base"></select></label>
@@ -50,12 +51,15 @@ footer { border-top:1px solid var(--line); margin-top:24px; font-size:14px }
 </div>
 <section id="panels" aria-live="polite"></section>
 <p id="summary"></p>
+<p id="brackets" hidden></p>
+<p id="projection" hidden></p>
 <div id="frames" aria-label="Choose a source frame"></div>
 <footer>
 <p>Each button shows the zero-based source frame and the change in mean PSNR across
 all cameras, in dB. Higher is better. The gain and loss buttons select individual camera
 views. Use the left and right arrow keys to move through frames.</p>
 <p id="method"></p>
+<p id="tracking" hidden></p>
 </footer>
 <script type="application/json" id="report">__REPORT__</script>
 <script>
@@ -70,12 +74,42 @@ const delta = d => (d >= 0 ? "+" : "") + d.toFixed(2);
 const db = v => v.toFixed(2) + " dB";
 let frame = frames[0];
 const active = () => [el("base").value, el("candidate").value].map(k => report.runs[k]);
+function showGeometry(view) {
+  if (report.resampled) {
+    const spans = active().map(run => {
+      const pair = run.pairs.find(row => row.source_index === frame);
+      return pair.source_left + " to " + pair.source_right;
+    });
+    el("brackets").hidden = false;
+    el("brackets").textContent = "Training frames around this view  /  " + spans.join("  /  ");
+  }
+  const motion = report.parallax;
+  if (!motion?.runs) return;
+  const names = [el("base").value, el("candidate").value];
+  const percent = value => value == null ? "N/A" : (100 * value).toFixed(1) + "%";
+  el("motion").hidden = el("tracking").hidden = false;
+  el("hits").textContent = names.map(n => percent(motion.runs[n].fraction_within_3px)).join("  /  ");
+  el("tracking").textContent = "Motion scoring uses " + motion.shared.toLocaleString()
+    + " shared corners out of " + motion.tracked.toLocaleString() + " tracked. " + motion.method;
+  const pair = motion.pairs.find(p => p.source === view.name);
+  el("projection").hidden = !pair;
+  if (pair) {
+    const errors = names.map(n => {
+      const value = pair.runs[n].median_px;
+      return value == null ? "N/A" : value.toFixed(2) + " px";
+    });
+    const next = pair.target.split("source_").pop().split(".")[0];
+    el("projection").textContent = "Median motion error to frame " + next + " across "
+      + pair.shared + " shared corners  /  " + errors.join("  /  ");
+  }
+}
 function show() {
   const [a,b] = active();
   const key = "source_" + frame + ".png";
   const i = a.views.findIndex(v => v.frame === key && sensor(v) === el("camera").value);
   el("mean").textContent = db(a.mean_psnr_db) + "  /  " + db(b.mean_psnr_db);
   el("structure").textContent = [a,b].map(x => x.mean_ssim?.toFixed(4) ?? "-").join("  /  ");
+  showGeometry(a.views[i]);
   el("panels").replaceChildren();
   for (const role of ["source","base","candidate"]) {
     const run = el(role === "source" ? "base" : role).value;

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sphereforge.v3.extension import _load_rig
+from sphereforge.v3.extension import _load_rig, rig_folder
 from sphereforge.v3.local import calibration
 from sphereforge.v3.pipeline import load_render_model
 from sphereforge.v3.prepare import write_json
@@ -46,10 +46,15 @@ def compare_depth(source: Path, runs: tuple[Path, ...], output: Path) -> dict:
     if not runs or len({p.name for p in paths}) != len(paths) or output.exists():
         raise ValueError("Choose distinct models and a fresh output file")
     scene, ext, _, _ = calibration(source)
+    if "correction" in scene or scene.get("calibration_only"):
+        # Calibration-only sources have no PLY. Its source PLY would be in the old frame.
+        if len(runs) < 2:
+            raise ValueError("Provide two exports for a calibration-only source")
+        paths = list(runs)
     width = ext["registration_width"]
     cameras = training_path(scene, scene["sampling"]["original_indices"], width)
     sensors = set(cameras[ext["indices"][0]])
-    model, _, train = _load_rig(Path(ext["dataset"]), ext["indices"], sensors, "refitted")
+    model, _, train = _load_rig(Path(ext["dataset"]), ext["indices"], sensors, rig_folder(scene))
     points = supported_tracks(model["images"], model["points3D"])
     points = {key: v for key, v in points.items() if key % 5 == 0}
     params, hashes = {}, {}

@@ -17,7 +17,10 @@ rebuilds the extension from sparse points, checks depth at shared features
 and combines both camera paths in a fresh training run.
 [V3.6 route assembly](V3.md#v36-route-assembly) checks landmark agreement,
 keeps conflicting geometry in separate layers and adds a local CUDA viewer.
-Open `scripts/SphereForge-v3.6.bat` to inspect the existing indoor route.
+[V3.7 camera correction and resolution comparison](V3.md#v37-camera-correction-and-resolution-comparison)
+tests cross-map pose adjustment against a matched high-resolution control.
+Open `scripts/SphereForge-v3.7.bat` for Focus, the recommended indoor route.
+The previous route remains available in `scripts/SphereForge-v3.6.bat`.
 
 Configs without a V3 section continue to use the original eight-stage pipeline documented below.
 

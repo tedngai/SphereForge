@@ -203,6 +203,8 @@ Each task is the smallest independently assignable unit. Dependencies reference 
 | T9.5 | DONE | V3.4 extend the rigid camera path through the doorway, register the rapid turn and validate both the original and new footage. | T9.4 |
 | T9.6 | DONE | V3.5 rebuild the second turn from local tracks, compare at fixed cameras and gate integration on depth and image quality. | T9.5 |
 | T9.7 | DONE | V3.6 verify cross-section alignment, measure foreground conflicts and combine the independently trained scenes with new video checks. | T9.6 |
+| T9.8 | DONE | V3.7 correct camera drift with constrained rig bundle adjustment, check independent feature and sensor agreement, and measure reconstruction quality. | T9.7 |
+| T9.9 | TODO | V3.8 rebuild the fast turn at higher registration resolution, densify rig poses, and benchmark against Focus. | T9.8 |
 
 ## V2 Summary
 

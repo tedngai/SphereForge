@@ -14,13 +14,13 @@ from sphereforge.v3.route import sha256
 from sphereforge.v3.validate import training_path
 
 
-def transition(anchors: list[int], overlap: dict) -> tuple[int, int]:
-    """Use the latter half of the common path only when every anchor there agrees."""
+def transition(anchors: list[int], overlap: dict, *, full_overlap: bool = False) -> tuple[int, int]:
+    """Require support at every anchor in the chosen part of the common path."""
     shared = sorted(set(anchors))
     if len(shared) < 4:
         raise ValueError("Need four common training anchors")
     by_frame = {r["source_index"]: r for r in overlap["frames"]}
-    chosen = shared[len(shared) // 2 :]
+    chosen = shared if full_overlap else shared[len(shared) // 2 :]
     for i in chosen:
         row = by_frame.get(i)
         if (
@@ -38,9 +38,18 @@ def transition(anchors: list[int], overlap: dict) -> tuple[int, int]:
 
 
 def assemble(
-    source: Path, early: Path, late: Path, report: Path, output: Path, *, static: bool = False
+    source: Path,
+    early: Path,
+    late: Path,
+    report: Path,
+    output: Path,
+    *,
+    static: bool = False,
+    full_overlap: bool = False,
 ) -> dict:
     """Join the base export and its independently trained extension in a fresh folder."""
+    if full_overlap and static:
+        raise ValueError("Only a route can blend across the full overlap")
     if output.exists() and any(output.iterdir()):
         raise ValueError("Choose a fresh assembly folder")
     scene, ext, meta, _ = calibration(source)
@@ -70,7 +79,7 @@ def assemble(
     if set(original).union(fitted) != set(cameras):
         raise ValueError("Incompatible training paths")
     shared = set(original).intersection(fitted, meta["alignment"]["anchors"])
-    start, stop = transition(sorted(shared), info)
+    start, stop = transition(sorted(shared), info, full_overlap=full_overlap)
     centers = {i: next(iter(cameras[i].values()))["center"] for i in sorted(cameras)}
     if np.linalg.norm(np.subtract(centers[start], centers[stop])) < 1e-5:
         raise ValueError("The transition needs a spatial baseline")
@@ -102,6 +111,7 @@ def assemble(
                 raise ValueError("Source changed while copying")
         write_json(export / "route.json", spec)
     # Keep the common calibrated trajectory for older diagnostics, not optimizer state.
+    scene.pop("calibration_only", None)
     scene["assembly"] = spec
     scene["train_views"] = sum(map(len, cameras.values()))
     for k in ("seed_count", "training", "run_id"):

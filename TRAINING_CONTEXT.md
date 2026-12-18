@@ -1895,3 +1895,127 @@ Next, use new withheld frames to test a correspondence-constrained local
 bundle adjustment at the start of the drift. Check matches on independent
 sensors and repeated wall openings before modifying the trajectory. Compare
 the exit and lateral doorway results against Fine as well as Route.
+
+## 2026-12-17 V3.7 camera drift and source-resolution training
+
+Use data/v3/indoor_focus for playback on the indoor walkthrough. Launch
+scripts/SphereForge-v3.7.bat or open data/v3/SphereForge-v3.7.html for
+the local comparisons. SphereForge-v3.7-Route.zip holds the portable route
+and setup notes. Keep the two PLYs separate. The v3.6 assembly is unchanged.
+See V3.md for reproduction commands. Use new destinations when rerunning.
+
+### What the geometry supports
+
+- The doorway rig has 51 registered panoramas. Cross-map matching produced
+  4,654 reciprocal matches. Tracks touching sensor 00 or 03 in either map,
+  plus extension IDs divisible by five, stayed out of the cross-map
+  constraints. Both local maps still used those sensors and features.
+- An exploratory solve starting after 1660 locked 1,043 points with a
+  1.5 px loss scale. On frames 1669 to 1895 it reduced agreement on
+  reserved directions from 1,389 to 1,258 of 1,917 observations. The
+  exploratory assembly indoor_route37 scored 21.59 dB on the old tail
+  test. Do not use that assembly for playback.
+- The selected calibration experiment indoor_locked keeps 22 registered
+  poses through 1895 fixed. It uses 331 landmarks that agreed at two or
+  more distinct shared times. The 4 px Cauchy scale was chosen during
+  development using the feature diagnostics. Both solves converged. The
+  second solve released the landmarks while fixing all cameras. Ceres
+  retried two nonfinite steps. Filtering rejected eight points, leaving
+  46,372 with a maximum error of 2.9995 px. Mean reprojection error went
+  from 0.9425 to 0.9436 px. All 1,236 view records through 1895 stayed
+  identical. All 348 later registered view matrices agree with the saved
+  rig within 1e-12. The other 24 later panoramas inherit interpolated
+  camera corrections. No video timestamps were added.
+- For 1920 to 2037, projected observations within three pixels rose
+  from 189 to 264 of 893 reserved-track observations and from 60 to
+  67 of 348 reserved-direction observations. For 2042 to 2108 the two
+  counts reached only 2 of 196 and 3 of 142. Earlier points do not
+  locate the far end reliably. Repeated openings and possible camera
+  model errors remain unresolved. No large global rotation was imposed.
+- The longitudinal correction alters the end position by 0.632 scene
+  units and the orientation by 0.656 degrees. These are differences
+  between fits, not estimates of the true camera error. The separate
+  v37_overlap_c.json rematches tracks, so use indoor_locked/correction.json
+  for fixed denominators. Checkpoint identity includes the calibration.
+
+### Training controls
+
+Both 512 px fits use the same 77 training panoramas, 924 crops, depth
+weight 0.12 and 8,400 steps. Both 640 px refinements use the same source
+RGB digest, learning rate multiplier 0.45 and 5,544 more steps. Each pair
+had identical training settings. Retain the original short overlap.
+Use v37_comparison and v37_control for the older 16-frame test.
+
+| Model | Rig | Late width | All 16 dB | Turn 5 dB | Exit 4 dB | SSIM |
+|---|---|---:|---:|---:|---:|---:|
+| V3.6 Route | Refit | 512 | 21.64 | 19.99 | 22.40 | 0.7474 |
+| V3.7 Anchor route | Corrected | 512 | 21.57 | 19.80 | 22.31 | 0.7457 |
+| V3.7 Bridge | Corrected | 640 | 22.12 | 20.22 | 23.09 | 0.7565 |
+| V3.7 Focus | Refit | 640 | 22.19 | 20.38 | 23.11 | 0.7579 |
+
+Focus was selected on this test. The evidence favors the extra training
+pass. A single run per setting cannot establish that small calibration
+differences are repeatable. The 640 px pass also changes training duration,
+densification and capacity. Its effect cannot be attributed to resolution
+alone. Focus contains Recovery (540,782 splats) and Control37 (376,298).
+Peak allocated CUDA memory reported during the latter fit was 483.4 MiB.
+The corrected variants remain available for comparison.
+
+### Thirty fresh panoramas
+
+The 30 source frames are disjoint from the previous 85 benchmarks,
+registration, fitting and rejected tracking attempts. The preliminary
+v37_before output was superseded because three timestamps were in the
+rejected tracking list. Only v37_fresh uses the final drift-check preset.
+All 360 views use identical source pixels and bracketing timestamps at
+640 px. Each export follows its own interpolated training poses, so the
+comparison includes pose error. These are averages over camera directions.
+
+| Model | Early 6 dB | Hall 9 dB | Turn 9 dB | Exit 6 dB | All 30 dB | SSIM |
+|---|---:|---:|---:|---:|---:|---:|
+| V3.5 Fine | 25.27 | 22.26 | 18.37 | 22.29 | 21.70 | 0.7532 |
+| V3.6 Route | 26.81 | 22.39 | 20.62 | 21.87 | 22.64 | 0.7695 |
+| V3.7 Bridge | 27.03 | 22.97 | 21.00 | 22.43 | 23.08 | 0.7783 |
+| V3.7 Focus | 27.03 | 22.95 | 21.12 | 22.48 | 23.12 | 0.7788 |
+
+Focus improved 26 panoramas over Route. The other four are identical
+in the early section. The largest increase is 1.30 dB at 2107. Bridge
+is marginally stronger in the hall. The sparse depth test on the Refit
+calibration, v37_focus_depth.json, compares 4,582 jointly visible turn
+observations out of 4,724. Average per-frame median relative depth error
+fell from 16.12% for Route to 14.97% for Focus. For the separate corrected
+model, v37_depth.json uses 4,589 of 4,681 and goes from 16.05% for Anchor
+to 14.58% for Bridge. Do not rank results across those different masks
+and calibrations. These features were excluded from depth loss and were
+available to SfM and seeding.
+
+### Motion and limitations
+
+The 772-frame sweep uses camera 05, 25 fps and a 0.2952-unit shift. It
+includes training views. Temporal error measures frame-to-frame changes
+in signed RGB error. Shifted depth disagreement uses a 10% threshold and
+includes occlusions. There is no independent off-path depth reference.
+
+| Segment | Model | Temporal error | Shifted disagreement | Side coverage |
+|---|---|---:|---:|---:|
+| Doorway 1639 to 1660 | Fine | 10.547 | 16.04% | 98.83% |
+| Doorway | Route | 9.733 | 27.74% | 93.05% |
+| Doorway | Focus | 9.247 | 28.69% | 93.07% |
+| Turn 2042 to 2108 | Fine | 21.189 | 56.75% | 98.55% |
+| Turn | Route | 15.323 | 39.05% | 97.46% |
+| Turn | Focus | 14.991 | 41.35% | 97.61% |
+| Exit 2109 to 2260 | Fine | 7.431 | 22.03% | 96.74% |
+| Exit | Route | 7.428 | 19.34% | 97.96% |
+| Exit | Focus | 7.325 | 19.32% | 97.94% |
+
+In a separate corrected 512 px pilot, using the full verified overlap
+reduced shifted disagreement across 1618 to 1660 from 19.08% to 17.84%
+but increased temporal error from 9.383 to 11.405. This pilot used
+the corrected path radius. Keep --full-overlap optional.
+
+Frame 2074 still has smeared wall openings, rope barriers and ceiling
+details. Use Focus close to the recorded camera path. For the next
+experiment, estimate local geometry directly through the fast turn with
+higher-resolution registration and additional training-only keyframes.
+Test against independent directions and shifted views before any merge.
+Reserve fresh timestamps first, including exclusions for failed tracks.

@@ -6,6 +6,7 @@ import json
 import logging
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -26,6 +27,9 @@ from sphereforge.v3.refine import prepare_refinement
 from sphereforge.v3.route import load_route, render_export
 from sphereforge.v3.sampling import add_video_views
 from sphereforge.v3.scene import build_scene, sparse_seeds
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger("sphereforge.stage06.v3")
 
@@ -134,6 +138,7 @@ def evaluate(
     exported: bool,
     output: Path | None = None,
     device: str = "cuda",
+    observe: Callable[[dict, torch.Tensor, torch.Tensor], None] | None = None,
 ) -> dict:
     """Reopen an internal or standard PLY and score each held-out pinhole image."""
     args = load_render_model(path, exported=exported, device=device)
@@ -142,7 +147,7 @@ def evaluate(
     if output:
         output.mkdir(parents=True, exist_ok=True)
     for v in views:
-        render, _, alpha = renderer(
+        render, depth, alpha = renderer(
             **args,
             viewmat=v["viewmat"].to(device),
             K=v["K"],
@@ -150,6 +155,8 @@ def evaluate(
             image_width=v["width"],
             image_height=v["height"],
         )
+        if observe is not None:
+            observe(v, depth, alpha)
         render = render.clamp(0, 1)
         target = v["target_image"]
         truth = target.to(device).float() / 255

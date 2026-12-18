@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from sphereforge.v3.extension import _load_rig
+from sphereforge.v3.extension import _load_rig, rig_folder
 from sphereforge.v3.pipeline import load_render_model
 from sphereforge.v3.prepare import fingerprint, write_json
 from sphereforge.v3.route import export_path, render_export
@@ -62,8 +62,7 @@ def check_extension(run: Path, output: Path) -> dict:
     if output.exists():
         raise ValueError("Choose a fresh JSON path")
     dataset = Path(settings["dataset"])
-    folder = "refitted" if settings.get("refit_tracks") else "anchored"
-    directory = dataset / folder
+    directory = rig_folder(scene)
     stamp = json.loads((directory / "fit.json").read_text(encoding="utf8"))["source"]
     files = [p for p in directory.iterdir() if p.suffix in {".bin", ".txt", ".json"}]
     if fingerprint(files, stamp) != scene["refinement"]["extension"]["model_sha256"]:
@@ -75,7 +74,7 @@ def check_extension(run: Path, output: Path) -> dict:
     if not set(indices).issubset(path):
         raise ValueError("Some registered frames are absent from the training path")
     sensors = set(path[indices[0]])
-    model, _, train = _load_rig(dataset, indices, sensors, folder)
+    model, _, train = _load_rig(dataset, indices, sensors, directory)
     points = supported_tracks(model["images"], model["points3D"])
     ply = export_path(run)
     with ply.open("rb") as stream:

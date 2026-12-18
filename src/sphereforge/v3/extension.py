@@ -58,7 +58,9 @@ def extension_indices(config: SphereForgeConfig, parent: dict) -> list[int]:
     return ext.indices
 
 
-def prepare_extension(config: SphereForgeConfig) -> None:
+def prepare_extension(
+    config: SphereForgeConfig, *, prior: Path | None = None, matches: Path | None = None
+) -> None:
     """Build a separate rigid SfM solution from only the requested training frames."""
     from sphereforge.stages.stage02_cubemap.pipeline import run_stage02
     from sphereforge.stages.stage03_sfm.pipeline import run_stage03
@@ -74,28 +76,46 @@ def prepare_extension(config: SphereForgeConfig) -> None:
         raise ValueError("Choose a fresh extension dataset directory")
     if config.stage02.projection_layout != "panorama_rig":
         raise ValueError("The extension needs a panorama rig")
-    frames = dest / "frames"
-    frames.mkdir(parents=True, exist_ok=True)
+    if matches and not prior:
+        raise ValueError("Use a pose prior to reuse the matched images")
     video = v3.video_sampling.video
-    paths = []
-    for i, bgr in decode_indices(video, indices):
-        path = frames / f"frame_{i:06d}.png"
-        write_image(path, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        paths.append(path)
     stamp = dict(indices=indices, parent=parent["run_id"], width=opt.registration_width)
     stamp["source"] = fingerprint([video], stamp)
+    dest.mkdir(parents=True, exist_ok=True)
     write_json(dest / "timeline.json", stamp)
-    projection = config.stage02.model_copy(update={"crop_resolution": opt.registration_width})
-    run_stage02(projection, paths, dest / "cubemaps", num_workers=min(4, config.num_workers))
+    if not matches:
+        frames = dest / "frames"
+        frames.mkdir()
+        paths = []
+        for i, bgr in decode_indices(video, indices):
+            path = frames / f"frame_{i:06d}.png"
+            write_image(path, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            paths.append(path)
+        projection = config.stage02.model_copy(update={"crop_resolution": opt.registration_width})
+        run_stage02(projection, paths, dest / "cubemaps", num_workers=min(4, config.num_workers))
     settings = config.stage03.model_copy(
         update={"force_rig_backend": True, "dense_reconstruction": False}
     )
-    run_stage03(settings, dest / "cubemaps", dest / "colmap")
+    if prior:
+        from sphereforge.v3.seed_rig import seed_rig
+
+        protected = set(opt.reserve_indices) | set(v3.video_sampling.reserve_indices)
+        protected.update(parent["settings"]["refinement"]["geometry"]["reserve_indices"])
+        seed_rig(settings, dest, stamp, prior, protected, matches)
+    else:
+        run_stage03(settings, dest / "cubemaps", dest / "colmap")
     write_json(dest / "ready.json", stamp)
 
 
+def rig_folder(scene: dict) -> Path:
+    """A corrected sparse model still uses the original feature database and RGB crops."""
+    ext = scene["settings"]["refinement"]["extension"]
+    folder = "refitted" if ext.get("refit_tracks") else "anchored"
+    return Path(scene.get("correction", {}).get("folder", Path(ext["dataset"]) / folder)).resolve()
+
+
 def _load_rig(
-    dataset: Path, indices: list[int], sensors: set[str], model_folder: str
+    dataset: Path, indices: list[int], sensors: set[str], model_folder: str | Path
 ) -> tuple[dict, dict, list]:
     """Read the local training rig without accepting unexpected timestamps."""
     model = read_sparse_model(dataset / model_folder)

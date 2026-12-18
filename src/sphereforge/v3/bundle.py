@@ -110,7 +110,11 @@ def lock_anchors(config: SphereForgeConfig) -> None:
     opts.ceres.loss_function_scale = 1.5
     opts.ceres.solver_options.max_num_iterations = 35
     opts.ceres.solver_options.num_threads = 6
+    # Ceres selects the solver by image count, but a fixed panoramic rig has
+    # only one pose per timestamp. Keep the dense solve for small rig systems.
     opts.ceres.max_num_images_direct_dense_cpu_solver = 900
+    if model.num_reg_frames() <= 100:
+        opts.ceres.max_num_images_direct_dense_cpu_solver = max(900, model.num_reg_images())
     logger.info(
         "Adjusting %d frames with %d anchors, removing %d degenerate points",
         model.num_reg_frames(),

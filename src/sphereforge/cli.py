@@ -113,16 +113,42 @@ def view_route_command(
 @click.option("--overlap", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
 @click.option("--output", "-o", type=click.Path(path_type=Path), required=True)
 @click.option("--static", is_flag=True, help="Test a single PLY with free-space pruning.")
+@click.option("--full-overlap", is_flag=True, help="Blend across all verified shared anchors.")
 def assemble_command(
-    source: Path, early: Path, late: Path, overlap: Path, output: Path, static: bool
+    source: Path, early: Path, late: Path, overlap: Path, output: Path, static: bool,
+    full_overlap: bool,
 ) -> None:
     """Combine the original run and its local extension using a verified overlap."""
     from sphereforge.v3.assemble import assemble
 
     _setup_logging("INFO")
     try:
-        result = assemble(source, early, late, overlap, output, static=static)
+        result = assemble(
+            source, early, late, overlap, output, static=static, full_overlap=full_overlap
+        )
         click.echo(f"Assembled {result['format']} in {output}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("correct-rig")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(file_okay=False, path_type=Path), required=True)
+@click.option("--freeze-through", type=int, help="Preserve poses through this registered frame.")
+@click.option("--scale", type=click.FloatRange(0, 10, min_open=True), default=4.0, show_default=True,
+              help="Cauchy loss scale in registration pixels.")
+def correct_rig_command(
+    source: Path, output: Path, freeze_through: int | None, scale: float
+) -> None:
+    """Re-anchor a refitted extension and report independent cross-map errors."""
+    import pycolmap  # noqa: F401  # Load before torch on Windows.
+
+    from sphereforge.v3.drift import correct_rig
+
+    _setup_logging("INFO")
+    try:
+        result = correct_rig(source, output, freeze_through=freeze_through, scale=scale)
+        click.echo(f"Locked {result['locked']} common landmarks. See {output / 'correction.json'}")
     except (OSError, ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -224,15 +250,54 @@ def anchor_rig(config: str) -> None:
         raise click.ClickException(str(exc)) from exc
 
 
+@main.command("calibrate-rig")
+@click.option("--config", "-c", type=click.Path(exists=True), required=True)
+@click.option("--output", "-o", type=click.Path(file_okay=False, path_type=Path), required=True)
+@click.option("--sample", type=int, multiple=True, help="Additional source frame to track.")
+def calibrate_rig(config: str, output: Path, sample: tuple[int, ...]) -> None:
+    """Verify a refitted extension and prepare its cameras for direct local training."""
+    from sphereforge.v3.calibrate import calibrate
+
+    _setup_logging("INFO")
+    try:
+        result = calibrate(_load_config(config), output, list(sample))
+        click.echo(f"Registered {len(result['registered'])} panoramas in {output}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@main.command("compare-rigs")
+@click.argument("reference", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("candidate", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path), required=True)
+def compare_rigs(reference: Path, candidate: Path, output: Path) -> None:
+    """Check how far two anchored camera solutions diverge on their common path."""
+    from sphereforge.v3.calibrate import compare_rigs as compare
+
+    try:
+        result = compare(reference, candidate, output)
+        worst = max(result["frames"], key=lambda row: row["rotation_deg"])
+        click.echo(
+            f"Compared {len(result['frames'])} poses. Largest angle difference "
+            f"{worst['rotation_deg']:.3f} degrees at {worst['source_index']}."
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @main.command("extend-rig")
 @click.option("--config", "-c", type=click.Path(exists=True), required=True)
-def extend_rig(config: str) -> None:
+@click.option("--prior", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Use a verified earlier calibration to seed new triangulation.")
+@click.option("--matches", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Copy completed matches from the same high-resolution rig.")
+def extend_rig(config: str, prior: Path | None, matches: Path | None) -> None:
     """Calibrate overlapping and new source timestamps for a V3 extension."""
     from sphereforge.v3.extension import prepare_extension
 
     _setup_logging("INFO")
     try:
-        prepare_extension(_load_config(config))
+        prepare_extension(_load_config(config), prior=prior, matches=matches)
     except (OSError, RuntimeError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -246,6 +311,8 @@ def extend_rig(config: str) -> None:
 @click.option("--sensor", default="pano_camera05", show_default=True)
 @click.option("--width", type=click.IntRange(384, 2048), default=640, show_default=True)
 @click.option("--frames", type=(int, int), help="Inclusive first and last source frame.")
+@click.option("--own-paths", is_flag=True, help="Compare matched frames on each run's calibration.")
+@click.option("--resampled", is_flag=True, help="Use each run's path with different training times.")
 def walkthrough_video(
     reference: Path,
     base: Path,
@@ -255,14 +322,17 @@ def walkthrough_video(
     sensor: str,
     width: int,
     frames: tuple[int, int] | None,
+    own_paths: bool,
+    resampled: bool,
 ) -> None:
-    """Render the source and two exports along CANDIDATE's training path."""
+    """Render the source and two exports on shared or matched camera paths."""
     from sphereforge.v3.walkthrough import walkthrough
 
     _setup_logging("INFO")
     try:
         result = walkthrough(
-            _load_config(config), reference, base, candidate, output, sensor, width, frames
+            _load_config(config), reference, base, candidate, output, sensor, width, frames,
+            own_paths=own_paths or resampled, resampled=resampled,
         )
         click.echo(f"Rendered {result['frames']} frames to {output}")
     except (OSError, RuntimeError, ValueError) as exc:
@@ -280,6 +350,9 @@ def walkthrough_video(
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     help="Run supplying a denser training path for a separate diagnostic",
 )
+@click.option("--own-paths", is_flag=True, help="Score named runs on their respective training paths.")
+@click.option("--resampled", is_flag=True, help="Use each run's path with different training times.")
+@click.option("--parallax", is_flag=True, help="Compare held-out motion with rendered depths.")
 def validate_video(
     reference: Path,
     runs: tuple[Path, ...],
@@ -287,14 +360,18 @@ def validate_video(
     output: Path,
     width: int | None,
     trajectory: Path | None,
+    own_paths: bool,
+    resampled: bool,
+    parallax: bool,
 ) -> None:
-    """Compare REFERENCE and optional RUNS on reserved frames of the original video."""
+    """Use REFERENCE to compare exports on reserved frames of the original video."""
     from sphereforge.v3.validate import validate_exports
 
     _setup_logging("INFO")
     try:
         validate_exports(
-            _load_config(config), reference, runs, output, width=width, trajectory=trajectory
+            _load_config(config), reference, runs, output, width=width, trajectory=trajectory,
+            own_paths=own_paths or resampled, resampled=resampled, parallax=parallax,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc

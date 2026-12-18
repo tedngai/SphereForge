@@ -143,6 +143,34 @@ def frame_interval(ordered: list[int], frames: tuple[int, int] | None) -> list[i
     return list(range(first, last + 1))
 
 
+def paired_paths(
+    old: dict, new: dict, sensor: str, own_paths: bool, *, resampled: bool = False
+) -> tuple[dict, dict]:
+    """For recalibrations compare the same timestamps and pixels on each fitted path."""
+    if resampled:
+        if not old or not new or (min(old), max(old)) != (min(new), max(new)):
+            raise ValueError("Resampled paths need common timeline endpoints")
+        if sensor not in new[min(new)]:
+            raise ValueError("Missing requested camera")
+        k = new[min(new)][sensor]["K"]
+        for path in (old, new):
+            if any(
+                sensor not in row or not np.allclose(row[sensor]["K"], k) for row in path.values()
+            ):
+                raise ValueError("Resampled cameras must have the same intrinsics")
+        return old, new
+    if not own_paths:
+        return new, new
+    if old.keys() != new.keys() or any(
+        sensor not in old[i]
+        or sensor not in new[i]
+        or not np.allclose(old[i][sensor]["K"], new[i][sensor]["K"])
+        for i in new
+    ):
+        raise ValueError("Paired paths must share camera intrinsics and training timestamps")
+    return old, new
+
+
 @torch.no_grad()
 def walkthrough(
     config: SphereForgeConfig,
@@ -153,8 +181,12 @@ def walkthrough(
     sensor: str,
     width: int,
     frames: tuple[int, int] | None = None,
+    *,
+    own_paths: bool = False,
+    resampled: bool = False,
 ) -> dict:
-    """Use a common training path and the same intrinsics for both exported models."""
+    """Use shared intrinsics and optionally compare each export on its own calibration."""
+    own_paths = own_paths or resampled
     if not config.v3 or not config.v3.video_sampling or width % 2 or width < 384:
         raise ValueError("Choose a video preset and an even sensor width of at least 384")
     if output.exists() and any(output.iterdir()):
@@ -178,7 +210,15 @@ def walkthrough(
         raise ValueError("Missing camera on the requested trajectory")
     indices = frame_interval(ordered, frames)
     camera = path[ordered[0]][sensor]
-    centers = np.asarray([path[i][sensor]["center"] for i in ordered])
+    paths_by_run = paired_paths(
+        training_path(old, ids, width) if own_paths else path,
+        path,
+        sensor,
+        own_paths,
+        resampled=resampled,
+    )
+    schedules = [sorted(track) for track in paths_by_run]
+    centers = np.asarray([paths_by_run[0][i][sensor]["center"] for i in schedules[0]])
     offset = float(0.03 * np.linalg.norm(centers - centers.mean(0), axis=1).max())
     rig = json.loads((reference / "cubemaps/panorama_rig.json").read_text(encoding="utf-8"))
     rig["crop_resolution"] = width
@@ -197,11 +237,13 @@ def walkthrough(
     ):
         for i, bgr in decode_indices(video, indices):
             ref = project_frame(rig, {sensor: camera}, bgr, maps)[sensor]
-            pose = _pose(path, ordered, i, sensor)
-            side = pose.clone()
-            side[0, 3] -= offset
             images, novel = [ref], []
-            for name, model in models.items():
+            for (name, model), track, times in zip(
+                models.items(), paths_by_run, schedules, strict=True
+            ):
+                pose = _pose(track, times, i, sensor)
+                side = pose.clone()
+                side[0, 3] -= offset
                 args = dict(
                     **model, K=camera["K"], image_height=width, image_width=width, fov=camera["fov"]
                 )
@@ -224,7 +266,7 @@ def walkthrough(
             comparison.write(_panels(images, ["Source video", *labels], info, t).tobytes())
             shifted.write(
                 _panels(
-                    novel, labels, info + "    /    lateral shift 3% of path radius", t
+                    novel, labels, info + "    /    lateral shift 3% of reference path radius", t
                 ).tobytes()
             )
     means = {}
@@ -240,7 +282,13 @@ def walkthrough(
         frames=len(indices),
         source_range=[indices[0], indices[-1]],
         offset=offset,
-        trajectory_run_id=new["run_id"],
+        trajectory_run_id=None if own_paths else new["run_id"],
+        own_paths=own_paths,
+        resampled=resampled,
+        trajectory_ids={
+            base.name: (old if own_paths else new)["run_id"],
+            candidate.name: new["run_id"],
+        },
         run_ids={base.name: old["run_id"], candidate.name: new["run_id"]},
         method=(
             "Training and interpolated views. Temporal MAE is the change in signed RGB error "

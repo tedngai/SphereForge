@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 from sphereforge.common.io import read_ply, write_ply
 from sphereforge.stages.stage03_sfm.model_reader import read_sparse_model
 from sphereforge.stages.stage08_export.pipeline import camera_path_mask
+from sphereforge.v3.extension import rig_folder
 from sphereforge.v3.validate import training_path
 
 
@@ -71,7 +72,7 @@ def static_merge(scene: dict, base: dict, files: list[Path], export: Path) -> di
     ext = scene["settings"]["refinement"]["extension"]
     later = {f"frame_{i:06d}.png": i for i in ext["indices"]}
     original = training_surfaces(read_sparse_model(Path(base["model"])), early)
-    added = training_surfaces(read_sparse_model(Path(ext["dataset"]) / "refitted"), later)
+    added = training_surfaces(read_sparse_model(rig_folder(scene)), later)
     rigs = training_path(scene, ids, None)
     poses = {i: np.array(next(iter(rigs[i].values()))["center"], np.float32) for i in sorted(rigs)}
     if min(len(original), len(added)) < 4 or not (set(original) | set(added)) <= poses.keys():

@@ -13854,3 +13854,26 @@ of 93,740 points instead of collapsing them, and PSNR rose from 21.75 to 30.67.
 - All 552 tests passed in separate CPU and CUDA runs. Three existing warnings
   remain. Compilation and Ruff passed on the changed Python files. The
   repository has 61 unrelated lint findings and a read-only Git index.
+
+## T9.8 - V3.7 camera correction and matched training controls
+
+- Completed 2026-12-17T13:53:02+00:00. Implemented constrained
+  rig bundle adjustment, fixed-pose landmark refitting, paired cross-map
+  checks, recalibrated evaluation and an optional longer route blend.
+- Added v3/drift.py, tests/test_v3_drift.py, v3_indoor_drift_check.yaml,
+  v3_indoor_control37.yaml, v3_indoor_detail37.yaml and SphereForge-v3.7.bat.
+  Updated cli.py, v3/assemble.py, carve.py, crosscheck.py, extension.py,
+  local.py, paired.py, track_check.py, validate.py, walkthrough.py,
+  tests/test_v3_assembly.py, README.md, TASKS.md, TRAINING_CONTEXT.md
+  and V3.md. See data/v3/SphereForge-v3.7.html for the local results.
+- The targeted adjustment improved reserved feature agreement near the
+  turn but did not improve held-out image quality over equal training.
+  Selected Focus on the original trajectory. Its fresh 30-panorama
+  score was 23.12 dB versus 22.64 for Route. Shifted depth disagreement
+  increased at the doorway and turn. Kept separate PLYs and V3.6 intact.
+- Verified 559 CPU tests and the separately run CUDA test. Three existing
+  warnings remain. Verified all 2,400 comparison files in three reports,
+  600 source and PSNR samples, 348 corrected camera matrices, export
+  hashes, both 772-frame videos, archive integrity, review controls and
+  viewer navigation. The 2074 CUDA still matched the evaluation exactly.
+  Git metadata is read-only. Provided an incremental source patch.

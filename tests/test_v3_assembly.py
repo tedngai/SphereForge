@@ -74,6 +74,11 @@ def _anchors():
 def test_requires_well_verified_shared_training_poses():
     info = _anchors()
     assert assemble.transition(list(range(10)), info) == (5, 9)
+    assert assemble.transition(list(range(10)), info, full_overlap=True) == (0, 9)
+    info["frames"][1]["matches"] = 0
+    assert assemble.transition(list(range(10)), info) == (5, 9)
+    with pytest.raises(ValueError, match="support"):
+        assemble.transition(list(range(10)), info, full_overlap=True)
     with pytest.raises(ValueError, match="four"):
         assemble.transition([1, 2, 3], info)
     for change in (

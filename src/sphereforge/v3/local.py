@@ -13,7 +13,7 @@ import torch
 from sphereforge.stages.stage06_optimization.pipeline import write_optimized
 from sphereforge.stages.stage06_optimization.training_loop import train_gaussians
 from sphereforge.stages.stage08_export.pipeline import run_stage08
-from sphereforge.v3.extension import _load_rig, _tensors, path_radius
+from sphereforge.v3.extension import _load_rig, _tensors, path_radius, rig_folder
 from sphereforge.v3.pipeline import training_settings, viewer_pose
 from sphereforge.v3.prepare import fingerprint, write_json
 from sphereforge.v3.refine import completed_state, recrop_training
@@ -27,31 +27,37 @@ if TYPE_CHECKING:
 logger = logging.getLogger("sphereforge.stage06.local")
 
 
+def model_files(folder: Path) -> list[Path]:
+    """Include COLMAP data and provenance in the calibration digest."""
+    return [f for f in folder.iterdir() if f.suffix in {".bin", ".txt", ".json"}]
+
+
+def calibration_id(scene: dict) -> str:
+    """Bind a calibration to its original sparse model and full camera manifest."""
+    parent = {k: v for k, v in scene.items() if k not in {"seed_count", "run_id"}}
+    parent["settings"] = {
+        k: v for k, v in scene["settings"].items() if k != "export_clearance_ratio"
+    }
+    return fingerprint(model_files(Path(scene["model"])), parent)
+
+
 def calibration(source: Path) -> tuple[dict, dict, dict, Path]:
     """Verify the source run, video, refitted calibration and original camera metadata."""
     scene = json.loads((source / "scene.json").read_text(encoding="utf8"))
     ext = scene["settings"].get("refinement", {}).get("extension", {})
     if not ext.get("refit_tracks") or not ext.get("fixed_anchors") or "local" in scene:
         raise ValueError("Use the completed anchored refit as the calibration source")
-    parent = {k: v for k, v in scene.items() if k not in {"seed_count", "run_id"}}
-    parent["settings"] = {
-        k: v for k, v in scene["settings"].items() if k != "export_clearance_ratio"
-    }
-
-    def files(folder: Path) -> list[Path]:
-        return [f for f in folder.iterdir() if f.suffix in {".bin", ".txt", ".json"}]
-
-    if fingerprint(files(Path(scene["model"])), parent) != scene["run_id"]:
+    if calibration_id(scene) != scene["run_id"]:
         raise ValueError("Source scene or calibration changed")
     meta = scene["refinement"]["extension"]
-    dataset = Path(ext["dataset"])
-    stamp = json.loads((dataset / "refitted/fit.json").read_text(encoding="utf8"))["source"]
+    folder = rig_folder(scene)
+    stamp = json.loads((folder / "fit.json").read_text(encoding="utf8"))["source"]
     video = Path(scene["settings"]["video_sampling"]["video"])
     if (
         stamp["indices"] != ext["indices"]
         or stamp["source"]
         != fingerprint([video], {k: v for k, v in stamp.items() if k != "source"})
-        or fingerprint(files(dataset / "refitted"), stamp) != meta["model_sha256"]
+        or fingerprint(model_files(folder), stamp) != meta["model_sha256"]
     ):
         raise ValueError("The extension calibration or source video changed")
     return scene, ext, meta, video
@@ -131,7 +137,7 @@ def local_train(
     path = training_path(scene, ids, None)
     chosen = selection(scene, ext, meta, joint=joint)
     sensors = set(path[chosen[0]])
-    model, _, sparse_train = _load_rig(dataset, ext["indices"], sensors, "refitted")
+    model, _, sparse_train = _load_rig(dataset, ext["indices"], sensors, rig_folder(scene))
     provenance = {}
     ref = cfg.refinement
     if ref:
@@ -172,6 +178,7 @@ def local_train(
         initial = clear_training_path(initial, train, cfg.export_clearance_ratio * scale)
         provenance["cleared_before_training"] = before - len(initial["positions"])
     inherited = len(initial["positions"]) if ref else 0
+    scene.pop("calibration_only", None)
     scene["local"] = dict(
         calibration_run_id=scene["run_id"],
         fit_indices=chosen,

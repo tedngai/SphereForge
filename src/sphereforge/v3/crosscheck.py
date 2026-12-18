@@ -11,12 +11,15 @@ import cv2
 import numpy as np
 
 from sphereforge.stages.stage03_sfm.model_reader import read_sparse_model
+from sphereforge.v3.extension import rig_folder
 from sphereforge.v3.local import calibration
 from sphereforge.v3.prepare import write_json
 from sphereforge.v3.validate import training_path
 
 
-def catalog(folder: Path, model: dict, times: dict[str, int]) -> tuple:
+def catalog(
+    folder: Path, model: dict, times: dict[str, int], *, point_ids: list[int] | None = None
+) -> tuple:
     """Average SIFT observations per training track and retain their measured pixels."""
     observations = defaultdict(list)
     features = {}
@@ -53,6 +56,8 @@ def catalog(folder: Path, model: dict, times: dict[str, int]) -> tuple:
     keys = [k for k in features if len({row[0] for row in observations[k]}) >= 3]
     if len(keys) < 2:
         raise ValueError("Insufficient tracks across three training times")
+    if point_ids is not None:
+        point_ids.extend(keys)
     x = np.stack([features[k] for k in keys])
     descriptors = np.sqrt(x / np.maximum(1, x.sum(1, keepdims=True)))
     xyz = np.array([[points[k][d] for d in "xyz"] for k in keys])
@@ -75,7 +80,7 @@ def mutual_matches(a: np.ndarray, b: np.ndarray, ratio: float = 0.8) -> list[tup
     return [(i, j) for i, j in ab.items() if ba.get(j) == i]
 
 
-def correspondences(source: Path) -> tuple:
+def correspondences(source: Path, *, late_ids: list[int] | None = None) -> tuple:
     """Compare tracks across the original and refitted coordinate frames."""
     scene, ext, _, _ = calibration(source)
     ids = scene["sampling"]["original_indices"]
@@ -89,8 +94,9 @@ def correspondences(source: Path) -> tuple:
     root = Path(ext["dataset"])
     b, second, pixels = catalog(
         root / "colmap",
-        read_sparse_model(root / "refitted"),
+        read_sparse_model(rig_folder(scene)),
         {f"frame_{i:06d}.png": i for i in ext["indices"]},
+        point_ids=late_ids,
     )
     cameras = training_path(scene, ids, ext["registration_width"])
     return scene, cameras, a, b, first, second, times, pixels

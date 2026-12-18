@@ -1,0 +1,23 @@
+# Source-resolution refinement of the V3.8 detail experiment, 5,544 steps.
+data_dir: data/v3/indoor_detail38
+v3:
+  max_width: 640
+  refinement:
+    parent: data/v3/indoor_seed_fit38
+    lr_scale: 0.45
+  max_seed_scale: 0.65
+  export_clearance_ratio: 0.05
+  min_psnr_db: 22
+stage02:
+  projection_layout: panorama_rig
+stage06:
+  iterations: 5544
+  densify_until_iter: 2700
+  densify_every: 150
+  max_gaussians: 550000
+  checkpoint_every: 1848
+  prune_every: 0
+stage08:
+  compact_box_culling: false
+  min_opacity: 0.01
+  export_format: [ply, html]

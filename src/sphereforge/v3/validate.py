@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,7 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation, Slerp
 
+from sphereforge.v3.parallax import MotionCheck
 from sphereforge.v3.pipeline import evaluate
 from sphereforge.v3.prepare import write_json
 from sphereforge.v3.refine import rescale_view
@@ -109,6 +111,7 @@ def _video_views(
         for camera, rgb in project_frame(rig, left, bgr, maps).items():
             a, b = left[camera], right[camera]
             frame = f"source_{idx}.png"
+            pose = _interpolate(a, b, fraction)
             views.append(
                 {
                     **a,
@@ -118,7 +121,9 @@ def _video_views(
                     "rig": True,
                     "split": "validation",
                     "K": torch.as_tensor(a["K"]),
-                    "viewmat": _interpolate(a, b, fraction),
+                    "viewmat": pose,
+                    "center": (-(pose[:3, :3].T @ pose[:3, 3])).tolist(),
+                    "source_index": idx,
                     "target_image": torch.from_numpy(rgb).permute(2, 0, 1),
                 }
             )
@@ -135,6 +140,47 @@ def write_review(output: Path, report: dict) -> None:
     (output / "review.html").write_text(template.replace("__REPORT__", data), encoding="utf-8")
 
 
+def calibrated_views(
+    views: list[dict],
+    pairs: list[dict],
+    scene: dict,
+    ids: dict,
+    width: int,
+    *,
+    resampled: bool = False,
+) -> tuple[list[dict], list[dict]]:
+    """Re-use the same RGB tensors at identical source times after recalibration."""
+    path = training_path(scene, ids, width)
+    ordered = sorted(path)
+    revisions, result = [], []
+    groups = defaultdict(list)
+    for v in views:
+        groups[v["frame"]].append(v)
+    for pair in pairs:
+        t = pair["source_index"]
+        k = bisect.bisect_left(ordered, t)
+        if not 0 < k < len(ordered) or ordered[k] == t:
+            raise ValueError("Expected an unseen frame inside the training path")
+        a, b = ordered[k - 1], ordered[k]
+        if not resampled and (a, b) != (pair["source_left"], pair["source_right"]):
+            raise ValueError("Calibration changed the evaluation brackets")
+        fraction = motion_fraction(path, ordered, k, (t - a) / (b - a))
+        revisions.append({**pair, "source_left": a, "source_right": b, "fraction": fraction})
+        for v in groups[f"source_{t}.png"]:
+            sensor = Path(v["name"]).parent.name
+            if any(
+                sensor not in path[i] or not np.allclose(v["K"], path[i][sensor]["K"])
+                for i in (a, b)
+            ):
+                raise ValueError("Calibration changed sensor coverage or intrinsics")
+            pose = _interpolate(path[a][sensor], path[b][sensor], fraction)
+            center = -(pose[:3, :3].T @ pose[:3, 3])
+            result.append({**v, "viewmat": pose, "center": center.tolist()})
+    if len(result) != len(views) or not result:
+        raise ValueError("Missing evaluation views")
+    return result, revisions
+
+
 def validate_exports(
     config: SphereForgeConfig,
     reference: Path,
@@ -143,8 +189,11 @@ def validate_exports(
     *,
     width: int | None = None,
     trajectory: Path | None = None,
+    own_paths: bool = False,
+    resampled: bool = False,
+    parallax: bool = False,
 ) -> dict:
-    """Score unmasked source frames using one shared path for all exports.
+    """Score unmasked source frames on shared or recalibrated training paths.
 
     Args:
         config: Stage 1 timing and the video sampling preset with reserved indices.
@@ -153,7 +202,11 @@ def validate_exports(
         output: Fresh destination for comparisons and metrics.
         trajectory: Optional training run supplying a denser path for a separate diagnostic.
         width: Optional shared evaluation resolution projected directly from the source.
+        own_paths: Score only the named runs, each on its own path, with identical targets.
+        resampled: Permit different training gaps on the same video timeline.
+        parallax: Check rendered depths against correspondences on shared held-out images.
     """
+    own_paths = own_paths or resampled
     if (
         not config.v3
         or not config.v3.video_sampling
@@ -168,24 +221,44 @@ def validate_exports(
     scenes = [json.loads((p / "scene.json").read_text(encoding="utf-8")) for p in paths]
     for scene in scenes:
         check_split(scenes[0], scene, config.v3.video_sampling.reserve_indices)
-    poses = None
+    if own_paths and (trajectory is not None or len(runs) < 2):
+        raise ValueError("Use at least two named runs and omit --trajectory with --own-paths")
+    poses = scenes[1] if own_paths else None
     if trajectory is not None:
         poses = json.loads((trajectory / "scene.json").read_text(encoding="utf-8"))
         check_split(scenes[0], poses, config.v3.video_sampling.reserve_indices)
     views, pairs = _video_views(config, reference, scenes[0], width, poses)
+    check = MotionCheck(views) if parallax else None
     results = {}
+    if own_paths:
+        paths, scenes = paths[1:], scenes[1:]
     for path, scene in zip(paths, scenes, strict=True):
         key = path.resolve().name
         ply = export_path(path)
         with ply.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        metrics = evaluate(ply, views, exported=True, output=output / key)
+        targets = views
+        if own_paths:
+            targets, brackets = calibrated_views(
+                views,
+                pairs,
+                scene,
+                poses["sampling"]["original_indices"],
+                views[0]["width"],
+                resampled=resampled,
+            )
+        observer = None
+        if check:
+            observer = partial(check.observe, key, {v["name"]: v for v in targets})
+        metrics = evaluate(ply, targets, exported=True, output=output / key, observe=observer)
         results[key] = dict(
             run_id=scene["run_id"],
             ply_sha256=digest,
             parent_run_id=scene.get("refinement", {}).get("parent_run_id"),
             **metrics,
         )
+        if own_paths:
+            results[key].update(trajectory_run_id=scene["run_id"], pairs=brackets)
         if "assembly" in scene:
             results[key]["calibration_run_id"] = scene["assembly"]["calibration_run_id"]
             results[key]["format"] = scene["assembly"]["format"]
@@ -207,6 +280,31 @@ def validate_exports(
             "Includes pose error. Do not compare against the original benchmark."
         )
         report["trajectory_run_id"] = poses["run_id"]
+    if own_paths:
+        report.pop("trajectory_run_id")
+        report["method"] = (
+            "Same source pixels, training brackets and intrinsics. Each run uses its own "
+            "interpolated poses. Per-run fractions are in runs. Top-level pairs describe "
+            "the first named run. Includes pose error."
+        )
+    if resampled:
+        report["resampled"] = True
+        report["method"] = (
+            "Identical source pixels and intrinsics. Each model interpolates independently "
+            "between its own training timestamps. See each run for actual brackets. "
+            "Includes pose and sampling error."
+        )
+    if check:
+        motion = check.report(list(results))
+        report["parallax"] = motion
+        for name, counts in motion["runs"].items():
+            logger.info(
+                "%s: %d / %d shared corners within 3 px (%d tracked)",
+                name,
+                counts["within_3px"],
+                motion["shared"],
+                motion["tracked"],
+            )
     write_json(output / "validation.json", report)
     write_review(output, report)
     return report
